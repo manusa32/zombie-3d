@@ -14,6 +14,7 @@ import { addFullscreenButton } from '../fullscreen.js';
 import { ARENA, buildTown, clamp, pushOut, rayDistance } from '../world.js';
 import { ZOMBIES, animate, animateViewmodel, createViewmodel, createZombie } from '../characters.js';
 import { readBest, saveBest } from '../records.js';
+import { readChallenge, shareRun, submitRun } from '../online.js';
 
 const MAX_HP = 100;
 const SPEED = 5.4;
@@ -78,7 +79,7 @@ const TEXT = { color: '#eef2ff', textShadow: '0 1px 4px rgba(0,0,0,0.85)' };
 export class GameScene extends Scene {
   create() {
     const { root } = this;
-    registerIcons(['crosshair', 'flashlight', 'refresh-cw', 'pause', 'play', 'target', 'zap', 'heart']);
+    registerIcons(['crosshair', 'flashlight', 'refresh-cw', 'pause', 'play', 'target', 'zap', 'heart', 'share-2']);
 
     // Close, dark fog: the town fades into the night, and the dead come out of it.
     root.background = new THREE.Color(0x030409);
@@ -122,6 +123,8 @@ export class GameScene extends Scene {
     this.ammoStore = { mg: WEAPONS.mg.mag, shotgun: WEAPONS.shotgun.mag };
     this.reloadFor = WEAPONS.mg.reload;
     this.best = readBest();
+    // The run a friend sent in a link to beat, if this game was opened from one.
+    this.challenge = readChallenge();
     this.choices = [];
     this.boss = null;
     this.nightVision = 0;
@@ -742,6 +745,13 @@ export class GameScene extends Scene {
     this.phase = 'over';
     const record = saveBest(this.score, this.wave);
     this.best = record;
+    // A connected leaderboard gets the run; an unreachable one changes nothing.
+    submitRun(this.score, this.wave);
+    if (this.challenge &&
+      (this.score > this.challenge.score || this.wave > this.challenge.wave)) {
+      sfx.upgrade();
+      this.showBanner('Challenge beaten!', 3);
+    }
     if (record.isNew) {
       sfx.wave();
       this.showBanner('New best!', 3);
@@ -754,6 +764,13 @@ export class GameScene extends Scene {
       hasTouch() ? 'Tap to try again' : 'Press Enter to try again',
       `Best  ${record.score}  ·  wave ${record.wave}`
     );
+    // The run can be sent to a friend from here, with a link to beat.
+    this.overlay.push(addButton({
+      icon: 'share-2',
+      label: 'Share run',
+      onPress: () => { shareRun(this.score, this.wave); },
+      style: { position: 'absolute', left: '50%', top: 'calc(44% + 116px)', marginLeft: '-32px' }
+    }));
   }
 
   updateDeath(dt) {

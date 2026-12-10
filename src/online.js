@@ -1,0 +1,123 @@
+// Online: the part of the game that leaves the device.
+//
+// The game plays entirely offline. On top of that, a leaderboard can be
+// connected: one small REST endpoint that answers GET with a list of runs and
+// takes a POST of one. `leaderboard.url` holds its address; while it is empty
+// the start screen says so instead of pretending, and everything else still
+// works.
+//
+// Nothing here throws to the caller: an unreachable leaderboard is a line on a
+// screen, never a game that stops.
+
+export const leaderboard = {
+  url: '',
+  key: ''
+};
+
+const NAME_KEY = 'zombie3d.name';
+
+export function onlineReady() {
+  return leaderboard.url.length > 0;
+}
+
+/// The name this player's runs are posted under. It is made once and kept; a
+/// private window that refuses storage still gets one for this session.
+export function playerName() {
+  let name = null;
+  try {
+    name = localStorage.getItem(NAME_KEY);
+  } catch {
+    name = null;
+  }
+  if (!name) {
+    name = `Survivor-${Math.floor(1000 + Math.random() * 9000)}`;
+    try {
+      localStorage.setItem(NAME_KEY, name);
+    } catch {
+      // Forgetting the name is fine: the run still has one to show.
+    }
+  }
+  return name;
+}
+
+function headers(extra = {}) {
+  return {
+    Accept: 'application/json',
+    ...(leaderboard.key ? { 'X-Master-Key': leaderboard.key } : {}),
+    ...extra
+  };
+}
+
+/// Reads the best runs, newest first, as { name, score, wave }.
+export async function fetchBoard(limit = 8) {
+  const response = await fetch(`${leaderboard.url}?limit=${limit}`, { headers: headers() });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const data = await response.json();
+  // A plain list, or one wrapped by the service in `scores` or `records`.
+  const rows = Array.isArray(data) ? data : data.scores ?? data.records ?? [];
+  return rows
+    .filter((row) => row && typeof row.score === 'number')
+    .map((row) => ({
+      name: String(row.name ?? 'someone'),
+      score: Math.round(row.score),
+      wave: Math.round(row.wave ?? 0)
+    }))
+    .slice(0, limit);
+}
+
+/// Sends one run. A leaderboard that cannot be reached is silent: the run is
+/// still shown on the game-over card.
+export async function submitRun(score, wave) {
+  if (!onlineReady()) return false;
+  try {
+    const response = await fetch(leaderboard.url, {
+      method: 'POST',
+      headers: headers({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ name: playerName(), score, wave })
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+/// Shares a run with anyone, through whatever the device has: the share sheet,
+/// or the clipboard. The link carries the run, so a friend who opens it is
+/// given a score to beat, with no server between them at all.
+export async function shareRun(score, wave) {
+  const text =
+    `ZOMBIE 3D — I held the town to wave ${wave} for ${score} points. ` +
+    `Beat it: ${challengeLink(score, wave)}`;
+  try {
+    if (navigator.share) {
+      await navigator.share({ title: 'Zombie 3D', text });
+      return true;
+    }
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/// The link that carries a run to a friend.
+export function challengeLink(score, wave) {
+  const url = new URL(window.location.href);
+  url.search = `?c=${Math.round(score)}-${Math.round(wave)}`;
+  url.hash = '';
+  return url.toString();
+}
+
+/// The run a friend sent to beat, if this game was opened from such a link.
+export function readChallenge() {
+  try {
+    const value = new URLSearchParams(window.location.search).get('c');
+    if (!value) return null;
+    const [score, wave] = value.split('-').map((part) => Math.round(Number(part)));
+    if (!Number.isFinite(score) || !Number.isFinite(wave)) return null;
+    return { score, wave };
+  } catch {
+    return null;
+  }
+}
+
