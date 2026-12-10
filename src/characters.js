@@ -304,24 +304,28 @@ function buildZombie(look) {
 }
 
 // ------------------------------------------------------------------- kinds
+//
+// `hp` is how many rifle rounds a body takes. A plain walker takes six, so a
+// magazine is worth five of them; the runner and the fresh are quicker to drop,
+// and the big ones take a lot of stopping.
 
 export const ZOMBIES = {
   walker: {
-    hp: 3, speed: 1.7, damage: 10, score: 10, scale: 1, lean: 0.2, radius: 0.42,
+    hp: 6, speed: 1.7, damage: 10, score: 10, scale: 1, lean: 0.2, radius: 0.42,
     look: {
       skin: 0x7c8b6a, shirt: 0x3b4a5c, pants: 0x2a2732, boots: 0x211d1a,
       hair: 0x241f1a, eye: 0xc8ff3a, blood: 4, lean: 0.2
     }
   },
   runner: {
-    hp: 2, speed: 3.6, damage: 10, score: 15, scale: 0.95, lean: 0.34, radius: 0.4,
+    hp: 4, speed: 3.6, damage: 10, score: 15, scale: 0.95, lean: 0.34, radius: 0.4,
     look: {
       skin: 0x9aa586, shirt: 0x6b3b2c, pants: 0x33333a, boots: 0x27242a,
       hair: 0x171412, eye: 0xffee66, blood: 5, lean: 0.34
     }
   },
   brute: {
-    hp: 14, speed: 1.2, damage: 26, score: 50, scale: 1.45, lean: 0.1, radius: 0.62,
+    hp: 26, speed: 1.2, damage: 26, score: 50, scale: 1.45, lean: 0.1, radius: 0.62,
     bulk: 1.16,
     look: {
       skin: 0x5f7160, shirt: 0x2e3b38, pants: 0x3b3328, boots: 0x241d16,
@@ -329,7 +333,7 @@ export const ZOMBIES = {
     }
   },
   bloater: {
-    hp: 7, speed: 1.0, damage: 22, score: 40, scale: 1.3, lean: 0.05, radius: 0.6,
+    hp: 14, speed: 1.0, damage: 22, score: 40, scale: 1.3, lean: 0.05, radius: 0.6,
     bulk: 1.28,
     look: {
       skin: 0x9aa88a, shirt: 0x5a5a3a, pants: 0x2c2a24, boots: 0x1a1714,
@@ -337,14 +341,14 @@ export const ZOMBIES = {
     }
   },
   fresh: {
-    hp: 3, speed: 2.5, damage: 12, score: 20, scale: 1, lean: 0.12, radius: 0.42,
+    hp: 5, speed: 2.5, damage: 12, score: 20, scale: 1, lean: 0.12, radius: 0.42,
     look: {
       skin: 0xb0a08a, shirt: 0xb8b4a8, pants: 0x2f3440, boots: 0x222222,
       hair: 0x3a2a1c, eye: 0xff5533, blood: 7, lean: 0.12
     }
   },
   hazmat: {
-    hp: 5, speed: 1.5, damage: 14, score: 25, scale: 1.02, lean: 0.18, radius: 0.45,
+    hp: 10, speed: 1.5, damage: 14, score: 25, scale: 1.02, lean: 0.18, radius: 0.45,
     look: {
       skin: 0x6f8060, shirt: 0xc9b43a, pants: 0xc2ad33, boots: 0x2b2b2b,
       hair: 0x14110d, eye: 0xfff27a, blood: 5, lean: 0.18
@@ -353,7 +357,7 @@ export const ZOMBIES = {
   // The thing that comes every fifth wave: huge, fast once it is close, and it
   // knocks the survivor off their feet with one swing.
   boss: {
-    hp: 40, speed: 2.2, damage: 30, score: 250, scale: 1.9, lean: 0.06, radius: 0.8,
+    hp: 60, speed: 2.2, damage: 30, score: 250, scale: 1.9, lean: 0.06, radius: 0.8,
     bulk: 1.3, boss: true,
     look: {
       skin: 0x6b6f52, shirt: 0x3a2020, pants: 0x241f22, boots: 0x1b1712,
