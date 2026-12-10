@@ -1,11 +1,11 @@
-// The zombies, and the survivor's arms and rifle as the player sees them.
+// The zombies, and the survivor's arms and gun as the player sees them.
 //
 // Each zombie is geometry under canvas-painted cloth and skin, jointed at the
 // hips, knees, ankles, shoulders, elbows and neck. animate() poses it from a
 // phase, so a walk, a lunge and a collapse each cost one call a frame.
 //
 // The player looks out of the survivor's own eyes, so the survivor is never drawn
-// whole: createViewmodel() builds only the arms and the rifle, in the camera's
+// whole: createViewmodel() builds only the arms and the gun in the camera's
 // space, and animateViewmodel() moves them with the stride, the breath and the
 // recoil.
 //
@@ -144,19 +144,32 @@ const GEO = {
   belt: box(0.4, 0.05, 0.29)
 };
 
-/// The rifle lying along +z with its muzzle at the far end, so it can be turned into place.
-function makeRifle() {
-  const rifle = new THREE.Group();
-  const barrel = new THREE.Mesh(GEO.barrel, GUNMETAL);
-  barrel.position.set(0, 0.02, 0.46);
-  const stock = new THREE.Mesh(GEO.stock, LEATHER);
-  stock.position.set(0, -0.02, -0.4);
-  const mag = new THREE.Mesh(GEO.mag, GUNMETAL);
-  mag.position.set(0, -0.13, 0.04);
-  const scope = new THREE.Mesh(GEO.scope, GUNMETAL);
-  scope.position.set(0, 0.09, 0.05);
-  rifle.add(new THREE.Mesh(GEO.gun, GUNMETAL), barrel, stock, mag, scope);
-  return rifle;
+/// The machine gun: a long body, a heavy barrel with a heat shroud, a box of
+/// rounds under it and a bipod folded under the shroud. It lies along +z with
+/// its muzzle at the far end, so it can be turned into the hands.
+function makeMachineGun() {
+  const gun = new THREE.Group();
+  const body = new THREE.Mesh(box(0.11, 0.15, 0.66), GUNMETAL);
+  const shroud = new THREE.Mesh(box(0.15, 0.15, 0.34), GUNMETAL);
+  shroud.position.set(0, 0.02, 0.4);
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.5, 8).rotateX(Math.PI / 2), GUNMETAL);
+  barrel.position.set(0, 0.02, 0.72);
+  const boxMag = new THREE.Mesh(box(0.16, 0.2, 0.22), GUNMETAL);
+  boxMag.position.set(0, -0.16, 0.05);
+  const stock = new THREE.Mesh(box(0.07, 0.13, 0.3), LEATHER);
+  stock.position.set(0, -0.01, -0.45);
+  const grip = new THREE.Mesh(box(0.06, 0.14, 0.08), LEATHER);
+  grip.position.set(0, -0.12, -0.22);
+  const sight = new THREE.Mesh(box(0.04, 0.06, 0.06), GUNMETAL);
+  sight.position.set(0, 0.11, 0.1);
+  for (const side of [-0.09, 0.09]) {
+    const leg = new THREE.Mesh(box(0.03, 0.18, 0.03), GUNMETAL);
+    leg.position.set(side, -0.16, 0.36);
+    leg.rotation.z = side * 0.4;
+    gun.add(leg);
+  }
+  gun.add(body, shroud, barrel, boxMag, stock, grip, sight);
+  return gun;
 }
 
 // -------------------------------------------------------------- zombie rig
@@ -305,9 +318,9 @@ function buildZombie(look) {
 
 // ------------------------------------------------------------------- kinds
 //
-// `hp` is how many rifle rounds a body takes. A plain walker takes six, so a
-// magazine is worth five of them; the runner and the fresh are quicker to drop,
-// and the big ones take a lot of stopping.
+// `hp` is how many machine-gun rounds a body takes. A plain walker takes six,
+// so a belt of a hundred is worth about sixteen of them; the runner and the
+// fresh are quicker to drop, and the big ones take a lot of stopping.
 
 export const ZOMBIES = {
   walker: {
@@ -427,8 +440,8 @@ function limb(from, to, thickness, material) {
   return mesh;
 }
 
-/// The shotgun, in place of the rifle: a fat barrel, a wooden stock and the pump
-/// the off hand works between shots.
+/// The shotgun, in place of the machine gun: a fat barrel, a wooden stock and
+/// the pump the off hand works between shots.
 function makeShotgun() {
   const gun = new THREE.Group();
   const body = new THREE.Mesh(box(0.09, 0.13, 0.5), GUNMETAL);
@@ -444,11 +457,11 @@ function makeShotgun() {
   return gun;
 }
 
-/// The survivor's arms and rifle, in the camera's space. Forward is -z, so the
-/// rifle is held out in front of the eye and a little below it. The camera carries
+/// The survivor's arms and gun, in the camera's space. Forward is -z, so the
+/// gun is held out in front of the eye and a little below it. The camera carries
 /// `root` every frame; `muzzle` is where the shot and its light begin. `kind` is
-/// 'rifle' or 'shotgun', the weapon the hands hold.
-export function createViewmodel(kind = 'rifle') {
+/// 'mg' or 'shotgun', the weapon the hands hold.
+export function createViewmodel(kind = 'mg') {
   const root = new THREE.Group();
   const bob = new THREE.Group();
   root.add(bob);
@@ -456,13 +469,13 @@ export function createViewmodel(kind = 'rifle') {
   const sleeve = surface('survivor-sleeve', 0x465636, { seed: 13, wear: 30 });
   const skin = surface('survivor-skin', 0xc08a63, { weave: false, wear: 20, roughness: 0.86, seed: 5 });
 
-  const weapon = kind === 'shotgun' ? makeShotgun() : makeRifle();
+  const weapon = kind === 'shotgun' ? makeShotgun() : makeMachineGun();
   weapon.rotation.y = Math.PI;
   weapon.position.set(0.2, -0.2, -0.5);
   bob.add(weapon);
 
   const muzzle = new THREE.Object3D();
-  muzzle.position.set(0, 0.02, 0.68);
+  muzzle.position.set(0, 0.02, kind === 'shotgun' ? 0.8 : 0.95);
   weapon.add(muzzle);
 
   // The flash out of the barrel: a cone, shown for the first moments of a shot.
@@ -488,7 +501,7 @@ export function createViewmodel(kind = 'rifle') {
 }
 
 /// Moves the viewmodel for one frame. The stride rocks it, the breath lifts it,
-/// the recoil kicks the rifle back and up, and the sway drifts it while the
+/// the recoil kicks the gun back and up, and the sway drifts it while the
 /// survivor holds their breath or is grabbed. `walk`, `recoil` and `grip` run 0 to 1.
 export function animateViewmodel(vm, time, walk, recoil, grip = 0) {
   const step = Math.sin(time * 8) * walk;
@@ -499,7 +512,7 @@ export function animateViewmodel(vm, time, walk, recoil, grip = 0) {
   const shake = grip * (Math.sin(time * 40) * 0.01);
   vm.bob.position.set(step * 0.016 + shake, breath - lift * 0.02 + sway, recoil * 0.035);
   vm.bob.rotation.set(recoil * 0.12 + grip * 0.06, sway * 2, step * 0.025);
-  vm.flash.visible = recoil > 0.7;
+  vm.flash.visible = recoil > 0.45;
   if (vm.flash.visible) vm.flash.scale.setScalar(0.8 + Math.random() * 0.5);
 }
 

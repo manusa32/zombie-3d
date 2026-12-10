@@ -132,7 +132,14 @@ export const sfx = {
   shoot() {
     gunshot(0.9);
   },
-  // The shotgun: a wider, heavier blast than the rifle's, and the pump after it.
+  // The machine gun: a hard, short crack with a heavy body behind it, made to be
+  // heard a dozen times a second without turning into one long roar.
+  mg() {
+    burst(0.05, 'highpass', 2400, 0.7);
+    burst(0.18, 'lowpass', 700, 0.55);
+    tone('sine', 110, 45, 0.12, 0.35);
+  },
+  // The shotgun: a wider, heavier blast than the machine gun's, and the pump after it.
   shotgun() {
     gunshot(1.1);
     burst(0.4, 'lowpass', 500, 1.1);

@@ -182,7 +182,7 @@ export class Input {
     return Math.max(-1, Math.min(1, turn));
   }
 
-  /// Whether the rifle should be firing this frame.
+  /// Whether the gun should be firing this frame.
   firing() {
     return this.keys.has('Space') || this.mouseDown || this.fireHeld;
   }

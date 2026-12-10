@@ -1,6 +1,7 @@
-// The game itself: a night town, a survivor with a rifle and a flashlight, and
-// waves of zombies that come in faster, tougher and in greater numbers. Restarting
-// is game.start(GameScene), which builds a fresh scene with nothing left over.
+// The game itself: a night town, a survivor with a machine gun and a flashlight,
+// and waves of zombies that come in faster, tougher and in greater numbers.
+// Restarting is game.start(GameScene), which builds a fresh scene with nothing
+// left over.
 
 import * as THREE from 'three';
 import { Scene } from '../scene.js';
@@ -44,9 +45,9 @@ const FLASH_ANGLE = 0.6;
 // The two guns. A shot from the shotgun is five pellets in a wide cone: short
 // reach, a long break between shots and a slow reload.
 const WEAPONS = {
-  rifle: {
-    name: 'Rifle', mag: 30, reload: 1.7, gap: 0.11, pellets: 1,
-    spread: 0.05, range: 60, noise: 24, kick: 1
+  mg: {
+    name: 'Machine gun', mag: 100, reload: 3.4, gap: 0.075, pellets: 1,
+    spread: 0.055, range: 55, noise: 28, kick: 0.7
   },
   shotgun: {
     name: 'Shotgun', mag: 6, reload: 2.6, gap: 0.62, pellets: 5,
@@ -93,9 +94,9 @@ export class GameScene extends Scene {
     // viewmodel the camera carries, and the flashlight and the muzzle light hang
     // from it, so they point wherever the view does. Both guns are built and the
     // one in hand is shown.
-    this.viewmodels = { rifle: createViewmodel('rifle'), shotgun: createViewmodel('shotgun') };
+    this.viewmodels = { mg: createViewmodel('mg'), shotgun: createViewmodel('shotgun') };
     this.viewmodels.shotgun.root.visible = false;
-    this.vm = this.viewmodels.rifle;
+    this.vm = this.viewmodels.mg;
     root.add(this.vm.root, this.viewmodels.shotgun.root);
     // The flashlight rides the camera rather than a gun, so it keeps lighting the
     // way ahead whichever weapon is in hand. A hidden gun still lights nothing.
@@ -107,19 +108,19 @@ export class GameScene extends Scene {
     this.lightRig.add(this.flash, this.flashTarget);
     this.flash.target = this.flashTarget;
 
-    // The rifle's own flash, lit for a few hundredths of a second a shot.
+    // The machine gun's own flash, lit for a few hundredths of a second a shot.
     this.muzzleLight = new THREE.PointLight(0xffd68a, 0, 9, 2);
     this.vm.muzzle.add(this.muzzleLight);
 
     this.p = {
       x: 0, z: 0, angle: Math.PI, hp: MAX_HP, maxHp: MAX_HP,
-      ammo: WEAPONS.rifle.mag, reload: 0, cooldown: 0,
+      ammo: WEAPONS.mg.mag, reload: 0, cooldown: 0,
       hurt: 0, flashOn: true, alive: true, fall: 0, moving: 0, hunger: MAX_HUNGER,
-      weapon: 'rifle', damage: 1, reloadMul: 1, stamina: MAX_STAMINA
+      weapon: 'mg', damage: 1, reloadMul: 1, stamina: MAX_STAMINA
     };
     // A full magazine for each gun, kept while the other is in hand.
-    this.ammoStore = { rifle: WEAPONS.rifle.mag, shotgun: WEAPONS.shotgun.mag };
-    this.reloadFor = WEAPONS.rifle.reload;
+    this.ammoStore = { mg: WEAPONS.mg.mag, shotgun: WEAPONS.shotgun.mag };
+    this.reloadFor = WEAPONS.mg.reload;
     this.best = readBest();
     this.choices = [];
     this.boss = null;
@@ -368,7 +369,7 @@ export class GameScene extends Scene {
     this.markIndex = 0;
     this.screen = new THREE.Vector3();
 
-    // The crosshair, where the rifle points. It opens up while the rifle kicks.
+    // The crosshair, where the gun points. It opens up while the gun kicks.
     this.crosshair = document.createElement('div');
     Object.assign(this.crosshair.style, {
       position: 'absolute', left: '50%', top: '50%', width: '18px', height: '18px',
@@ -421,7 +422,7 @@ export class GameScene extends Scene {
       addButton({
         icon: 'target',
         label: 'Weapon',
-        onPress: () => this.switchWeapon(this.p.weapon === 'rifle' ? 'shotgun' : 'rifle'),
+        onPress: () => this.switchWeapon(this.p.weapon === 'mg' ? 'shotgun' : 'mg'),
         style: {
           position: 'absolute', right: '140px',
           bottom: 'calc(env(safe-area-inset-bottom) + 250px)', width: '72px', height: '72px'
@@ -467,7 +468,7 @@ export class GameScene extends Scene {
     }
     if (input.pressed.has('KeyF')) this.toggleFlash();
     if (input.pressed.has('KeyR')) this.reload();
-    if (input.pressed.has('Digit1')) this.switchWeapon('rifle');
+    if (input.pressed.has('Digit1')) this.switchWeapon('mg');
     if (input.pressed.has('Digit2')) this.switchWeapon('shotgun');
     this.updateAtmosphere(dt);
     this.updateNightVision(dt);
@@ -560,9 +561,10 @@ export class GameScene extends Scene {
     this.recoil = def.kick;
     this.muzzleLight.intensity = 90;
     if (p.weapon === 'shotgun') sfx.shotgun();
-    else sfx.shoot();
-    // The action cycles back a moment after the round leaves the barrel.
-    this.boltIn = p.weapon === 'shotgun' ? 0.24 : 0.09;
+    else sfx.mg();
+    // The action cycles back a moment after the round leaves the barrel; the
+    // machine gun cycles too fast for a sound of its own on every round.
+    this.boltIn = p.weapon === 'shotgun' ? 0.24 : 0;
 
     // The shots start at the muzzle, so the rays and the tracers leave the gun.
     this.vm.muzzle.getWorldPosition(this.muzzlePos);
@@ -643,7 +645,7 @@ export class GameScene extends Scene {
     return best;
   }
 
-  /// The spent brass kicks out of the right side of the rifle and bounces on the road.
+  /// The spent brass kicks out of the right side of the gun and bounces on the road.
   ejectCasing() {
     const cam = this.game.camera;
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion);
@@ -1285,7 +1287,7 @@ export class GameScene extends Scene {
           haptic('impact');
         } else {
           // Ammunition fills both guns.
-          this.ammoStore.rifle = WEAPONS.rifle.mag;
+          this.ammoStore.mg = WEAPONS.mg.mag;
           this.ammoStore.shotgun = WEAPONS.shotgun.mag;
           p.ammo = this.ammoStore[p.weapon];
         }
@@ -1400,7 +1402,7 @@ export class GameScene extends Scene {
     cam.rotateZ(Math.sin(this.time * 4) * 0.01 * p.moving + p.fall * 1.3);
 
     // The guns and the arms ride the camera, and so does the flashlight.
-    for (const rig of [this.viewmodels.rifle.root, this.viewmodels.shotgun.root, this.lightRig]) {
+    for (const rig of [this.viewmodels.mg.root, this.viewmodels.shotgun.root, this.lightRig]) {
       rig.position.copy(cam.position);
       rig.quaternion.copy(cam.quaternion);
     }
@@ -1430,7 +1432,7 @@ export class GameScene extends Scene {
     const gun = WEAPONS[p.weapon];
     this.setText(this.ammoText, 'ammo',
       p.reload > 0 ? `Reloading ${gun.name}...` : `${gun.name}  ${p.ammo} / ${gun.mag}`);
-    this.ammoText.style.color = p.ammo <= 2 && p.reload <= 0 ? '#ff8a6a' : TEXT.color;
+    this.ammoText.style.color = p.ammo <= Math.ceil(gun.mag * 0.15) && p.reload <= 0 ? '#ff8a6a' : TEXT.color;
     // The boss's health across the top, while it is up.
     if (this.boss && !this.boss.dead) {
       this.bossWrap.style.display = 'block';
