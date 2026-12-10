@@ -35,6 +35,11 @@ const STAMINA_REGEN = 16;   // stamina gained a second walking
 const SPRINT_SPEED = 1.6;   // how much faster running is
 const NIGHT_VISION = 20;    // seconds the goggles last
 const BOSS_WAVE = 5;        // every fifth wave brings the big one
+// The flashlight: a strong beam that reaches most of the way down a street, so
+// the town can be read before the dead step out of the dark.
+const FLASH_INTENSITY = 340;
+const FLASH_DISTANCE = 64;
+const FLASH_ANGLE = 0.6;
 
 // The two guns. A shot from the shotgun is five pellets in a wide cone: short
 // reach, a long break between shots and a slow reload.
@@ -96,7 +101,7 @@ export class GameScene extends Scene {
     // way ahead whichever weapon is in hand. A hidden gun still lights nothing.
     this.lightRig = new THREE.Group();
     root.add(this.lightRig);
-    this.flash = new THREE.SpotLight(0xffe9b8, 120, 42, 0.42, 0.5, 2);
+    this.flash = new THREE.SpotLight(0xfff0c8, FLASH_INTENSITY, FLASH_DISTANCE, FLASH_ANGLE, 0.3, 1.3);
     this.flashTarget = new THREE.Object3D();
     this.flashTarget.position.set(0, -0.15, -12);
     this.lightRig.add(this.flash, this.flashTarget);
@@ -197,7 +202,8 @@ export class GameScene extends Scene {
     this.canGeo = own(new THREE.CylinderGeometry(0.1, 0.1, 0.22, 10));
     this.canMat = own(new THREE.MeshStandardMaterial({ color: 0x7a9bb0, metalness: 0.5, roughness: 0.4 }));
     this.canBandGeo = own(new THREE.CylinderGeometry(0.106, 0.106, 0.09, 10));
-    this.canBandMat = own(new THREE.MeshStandardMaterial({ color: 0xd9a441, roughness: 0.6 }));
+    // The paper band of a tin glows a little, so food can be found in the dark.
+    this.canBandMat = own(new THREE.MeshBasicMaterial({ color: 0xe8bb52 }));
 
     // Night vision goggles: a strap and two lenses that glow in the dark.
     this.lensGeo = own(new THREE.CylinderGeometry(0.11, 0.11, 0.06, 10).rotateX(Math.PI / 2));
@@ -223,6 +229,10 @@ export class GameScene extends Scene {
     });
     this.buildHUD();
     startAmbience();
+
+    // Tins are already lying about the town when the night starts, so the first
+    // minutes are not spent with an empty stomach.
+    for (let i = 0; i < 12; i++) this.spawnFood();
   }
 
   buildHUD() {
@@ -666,7 +676,7 @@ export class GameScene extends Scene {
 
   toggleFlash() {
     this.p.flashOn = !this.p.flashOn;
-    this.flash.intensity = this.p.flashOn ? 120 : 0;
+    this.flash.intensity = this.p.flashOn ? FLASH_INTENSITY : 0;
   }
 
   hitZombie(zombie, x, z, dx, dz, damage = 1) {
@@ -982,10 +992,11 @@ export class GameScene extends Scene {
     this.screamT -= dt;
 
     if (p.flashOn) {
+      // A dying bulb stutters now and then, but it no longer goes right out.
       this.flicker = Math.max(0, this.flicker - dt);
-      if (this.flicker === 0 && Math.random() < dt * 0.3) this.flicker = 0.08 + Math.random() * 0.15;
+      if (this.flicker === 0 && Math.random() < dt * 0.12) this.flicker = 0.06 + Math.random() * 0.1;
     }
-    this.flash.intensity = p.flashOn ? (this.flicker > 0 ? 4 : 120) : 0;
+    this.flash.intensity = p.flashOn ? (this.flicker > 0 ? FLASH_INTENSITY * 0.35 : FLASH_INTENSITY) : 0;
 
     this.beatPulse = Math.max(0, this.beatPulse - dt * 3);
     if (p.alive && p.hp < 40) {
@@ -1174,8 +1185,8 @@ export class GameScene extends Scene {
     this.toSpawn = 5 + this.wave * 3;
     this.spawnGap = Math.max(0.45, 1.4 - this.wave * 0.1);
     this.spawnTimer = 0.5;
-    // Food turns up in the town before each wave, so a long night can be survived.
-    for (let i = 0; i < 2 + Math.floor(this.wave / 2); i++) this.spawnFood();
+    // Food turns up all over the town before each wave, so a long night can be survived.
+    for (let i = 0; i < 6 + Math.floor(this.wave * 1.5); i++) this.spawnFood();
     this.showBanner(`Wave ${this.wave}`, 2.5);
     sfx.wave();
     if (this.wave % BOSS_WAVE === 0) this.spawnBoss();
@@ -1219,16 +1230,18 @@ export class GameScene extends Scene {
     this.pickups.push({ kind, mesh: group, x, z, age: 0, ttl });
   }
 
-  /// A tin of food somewhere in the town, 8 to 22 metres from the survivor and out of the walls.
+  /// A tin of food somewhere in the town, 10 to 34 metres out and never in a wall.
   spawnFood() {
+    // The town holds only so many tins at once.
+    if (this.pickups.length > 45) return;
     const angle = Math.random() * Math.PI * 2;
-    const reach = 8 + Math.random() * 14;
+    const reach = 10 + Math.random() * 24;
     const at = {
       x: clamp(this.p.x + Math.cos(angle) * reach, -ARENA + 1, ARENA - 1),
       z: clamp(this.p.z + Math.sin(angle) * reach, -ARENA + 1, ARENA - 1)
     };
     pushOut(this.obstacles, at, 0.5);
-    this.spawnPickup(at.x, at.z, 'food', 90);
+    this.spawnPickup(at.x, at.z, 'food', 150);
   }
 
   /// Goggles somewhere in the town, 10 to 20 metres from the survivor.
