@@ -10,6 +10,7 @@ import { unlockAudio } from '../audio.js';
 import { addFullscreenButton } from '../fullscreen.js';
 import { Input, hasTouch } from '../input.js';
 import { GameScene } from './GameScene.js';
+import { readBest } from '../records.js';
 
 export class BootScene extends Scene {
   create() {
@@ -42,6 +43,20 @@ export class BootScene extends Scene {
     addText(hasTouch() ? 'Tap to start' : 'Press Enter to start', {
       ...text, top: 'calc(50% + 48px)', fontSize: '15px', opacity: '0.75'
     });
+
+    // What the last good run reached, and what this one can try.
+    const best = readBest();
+    if (best.score > 0) {
+      addText(`Best  ${best.score}  ·  wave ${best.wave}`, {
+        ...text, top: 'calc(50% + 76px)', fontSize: '16px', color: '#ffd24a'
+      });
+    }
+    addText(
+      hasTouch()
+        ? 'Two guns · Run · A card between waves'
+        : 'WASD move · Mouse look · Shift run · 1 / 2 guns · Space fire · R reload',
+      { ...text, top: 'calc(26% + 92px)', fontSize: '13px', opacity: '0.62', left: '24px', right: '24px' }
+    );
   }
 
   update() {

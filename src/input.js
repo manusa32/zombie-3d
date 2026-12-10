@@ -9,6 +9,7 @@
 const GAME_KEYS = new Set([
   'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
   'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'KeyR', 'KeyF', 'KeyP',
+  'Digit1', 'Digit2', 'Digit3', 'ShiftLeft', 'ShiftRight',
   'Space', 'Enter', 'Escape'
 ]);
 
@@ -87,6 +88,7 @@ export class Input {
     this.look = 0;             // sideways look this frame, in pixels, positive to the right
     this.mouseDown = false;
     this.fireHeld = false;     // the on-screen fire button
+    this.sprintHeld = false;   // the on-screen sprint button
     this.drag = null;          // the pointer turning the view, if any
     this.lastX = 0;
     this.onUnlock = onUnlock;
@@ -183,6 +185,11 @@ export class Input {
   /// Whether the rifle should be firing this frame.
   firing() {
     return this.keys.has('Space') || this.mouseDown || this.fireHeld;
+  }
+
+  /// Whether the survivor is asking to run: either shift key, or the button.
+  sprint() {
+    return this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.sprintHeld;
   }
 
   endFrame() {

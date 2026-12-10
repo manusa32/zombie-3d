@@ -349,6 +349,16 @@ export const ZOMBIES = {
       skin: 0x6f8060, shirt: 0xc9b43a, pants: 0xc2ad33, boots: 0x2b2b2b,
       hair: 0x14110d, eye: 0xfff27a, blood: 5, lean: 0.18
     }
+  },
+  // The thing that comes every fifth wave: huge, fast once it is close, and it
+  // knocks the survivor off their feet with one swing.
+  boss: {
+    hp: 40, speed: 2.2, damage: 30, score: 250, scale: 1.9, lean: 0.06, radius: 0.8,
+    bulk: 1.3, boss: true,
+    look: {
+      skin: 0x6b6f52, shirt: 0x3a2020, pants: 0x241f22, boots: 0x1b1712,
+      hair: 0x0d0b09, eye: 0xff3b1f, blood: 12, lean: 0.06
+    }
   }
 };
 
@@ -413,10 +423,28 @@ function limb(from, to, thickness, material) {
   return mesh;
 }
 
+/// The shotgun, in place of the rifle: a fat barrel, a wooden stock and the pump
+/// the off hand works between shots.
+function makeShotgun() {
+  const gun = new THREE.Group();
+  const body = new THREE.Mesh(box(0.09, 0.13, 0.5), GUNMETAL);
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.62, 8).rotateX(Math.PI / 2), GUNMETAL);
+  barrel.position.set(0, 0.045, 0.5);
+  const stock = new THREE.Mesh(GEO.stock, LEATHER);
+  stock.position.set(0, -0.04, -0.42);
+  const pump = new THREE.Mesh(box(0.1, 0.09, 0.16), LEATHER);
+  pump.position.set(0, -0.07, 0.24);
+  const shell = new THREE.Mesh(box(0.02, 0.05, 0.02), TEETH);
+  shell.position.set(0.06, 0.0, 0.1);
+  gun.add(body, barrel, stock, pump, shell);
+  return gun;
+}
+
 /// The survivor's arms and rifle, in the camera's space. Forward is -z, so the
 /// rifle is held out in front of the eye and a little below it. The camera carries
-/// `root` every frame; `muzzle` is where the shot and its light begin.
-export function createViewmodel() {
+/// `root` every frame; `muzzle` is where the shot and its light begin. `kind` is
+/// 'rifle' or 'shotgun', the weapon the hands hold.
+export function createViewmodel(kind = 'rifle') {
   const root = new THREE.Group();
   const bob = new THREE.Group();
   root.add(bob);
@@ -424,14 +452,14 @@ export function createViewmodel() {
   const sleeve = surface('survivor-sleeve', 0x465636, { seed: 13, wear: 30 });
   const skin = surface('survivor-skin', 0xc08a63, { weave: false, wear: 20, roughness: 0.86, seed: 5 });
 
-  const rifle = makeRifle();
-  rifle.rotation.y = Math.PI;
-  rifle.position.set(0.2, -0.2, -0.5);
-  bob.add(rifle);
+  const weapon = kind === 'shotgun' ? makeShotgun() : makeRifle();
+  weapon.rotation.y = Math.PI;
+  weapon.position.set(0.2, -0.2, -0.5);
+  bob.add(weapon);
 
   const muzzle = new THREE.Object3D();
   muzzle.position.set(0, 0.02, 0.68);
-  rifle.add(muzzle);
+  weapon.add(muzzle);
 
   // The flash out of the barrel: a cone, shown for the first moments of a shot.
   const flash = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.22, 8), glow(0xffc866));

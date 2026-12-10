@@ -12,12 +12,9 @@ import { Input, hasTouch } from '../input.js';
 import { addFullscreenButton } from '../fullscreen.js';
 import { ARENA, buildTown, clamp, pushOut, rayDistance } from '../world.js';
 import { ZOMBIES, animate, animateViewmodel, createViewmodel, createZombie } from '../characters.js';
+import { readBest, saveBest } from '../records.js';
 
 const MAX_HP = 100;
-const MAG = 30;
-const RELOAD = 1.7;
-const FIRE_GAP = 0.11;
-const RANGE = 60;
 const SPEED = 5.4;
 const TURN_RATE = 2.4; // radians a second, from Q and E or the right stick
 const LOOK = 0.0035;   // radians a pixel of mouse or drag
@@ -32,32 +29,77 @@ const MAX_HUNGER = 100;
 const HUNGER_RATE = 0.5;    // hunger lost a second standing still; walking costs up to 50% more
 const STARVE_DAMAGE = 2;    // health lost a second once hunger has run out
 const FOOD_GAIN = 35;       // hunger a tin of food gives back
+const MAX_STAMINA = 100;
+const SPRINT_DRAIN = 26;    // stamina lost a second running
+const STAMINA_REGEN = 16;   // stamina gained a second walking
+const SPRINT_SPEED = 1.6;   // how much faster running is
+const NIGHT_VISION = 20;    // seconds the goggles last
+const BOSS_WAVE = 5;        // every fifth wave brings the big one
+
+// The two guns. A shot from the shotgun is five pellets in a wide cone: short
+// reach, a long break between shots and a slow reload.
+const WEAPONS = {
+  rifle: {
+    name: 'Rifle', mag: 30, reload: 1.7, gap: 0.11, pellets: 1,
+    spread: 0.05, range: 60, noise: 24, kick: 1
+  },
+  shotgun: {
+    name: 'Shotgun', mag: 6, reload: 2.6, gap: 0.62, pellets: 5,
+    spread: 0.17, range: 22, noise: 34, kick: 2.4
+  }
+};
+
+// One of the three cards offered between waves.
+const UPGRADES = [
+  {
+    icon: 'zap', title: 'Heavier rounds', detail: '+25% damage',
+    apply(p) { p.damage *= 1.25; }
+  },
+  {
+    icon: 'refresh-cw', title: 'Quick hands', detail: '20% faster reload',
+    apply(p) { p.reloadMul *= 0.8; }
+  },
+  {
+    icon: 'heart', title: 'Field dressing', detail: '+25 max health',
+    apply(p) {
+      p.maxHp += 25;
+      p.hp = Math.min(p.maxHp, p.hp + 25);
+    }
+  }
+];
 const TEXT = { color: '#eef2ff', textShadow: '0 1px 4px rgba(0,0,0,0.85)' };
 
 export class GameScene extends Scene {
   create() {
     const { root } = this;
-    registerIcons(['crosshair', 'flashlight', 'refresh-cw', 'pause', 'play']);
+    registerIcons(['crosshair', 'flashlight', 'refresh-cw', 'pause', 'play', 'target', 'zap', 'heart']);
 
     // Close, dark fog: the town fades into the night, and the dead come out of it.
     root.background = new THREE.Color(0x030409);
     root.fog = new THREE.Fog(0x030409, 9, 34);
-    root.add(new THREE.HemisphereLight(0x6f86c4, 0x1a2214, 0.55));
-    const moon = new THREE.DirectionalLight(0x9fb0ee, 0.45);
-    moon.position.set(-18, 30, 12);
-    root.add(moon);
+    this.hemi = new THREE.HemisphereLight(0x6f86c4, 0x1a2214, 0.55);
+    this.moon = new THREE.DirectionalLight(0x9fb0ee, 0.45);
+    this.moon.position.set(-18, 30, 12);
+    root.add(this.hemi, this.moon);
 
     this.obstacles = buildTown(root);
 
-    // The survivor is seen through their own eyes: the arms and the rifle are a
+    // The survivor is seen through their own eyes: the arms and the gun are a
     // viewmodel the camera carries, and the flashlight and the muzzle light hang
-    // from it, so they point wherever the view does.
-    this.vm = createViewmodel();
-    root.add(this.vm.root);
+    // from it, so they point wherever the view does. Both guns are built and the
+    // one in hand is shown.
+    this.viewmodels = { rifle: createViewmodel('rifle'), shotgun: createViewmodel('shotgun') };
+    this.viewmodels.shotgun.root.visible = false;
+    this.vm = this.viewmodels.rifle;
+    root.add(this.vm.root, this.viewmodels.shotgun.root);
+    // The flashlight rides the camera rather than a gun, so it keeps lighting the
+    // way ahead whichever weapon is in hand. A hidden gun still lights nothing.
+    this.lightRig = new THREE.Group();
+    root.add(this.lightRig);
     this.flash = new THREE.SpotLight(0xffe9b8, 120, 42, 0.42, 0.5, 2);
     this.flashTarget = new THREE.Object3D();
     this.flashTarget.position.set(0, -0.15, -12);
-    this.vm.root.add(this.flash, this.flashTarget);
+    this.lightRig.add(this.flash, this.flashTarget);
     this.flash.target = this.flashTarget;
 
     // The rifle's own flash, lit for a few hundredths of a second a shot.
@@ -65,9 +107,20 @@ export class GameScene extends Scene {
     this.vm.muzzle.add(this.muzzleLight);
 
     this.p = {
-      x: 0, z: 0, angle: Math.PI, hp: MAX_HP, ammo: MAG, reload: 0, cooldown: 0,
-      hurt: 0, flashOn: true, alive: true, fall: 0, moving: 0, hunger: MAX_HUNGER
+      x: 0, z: 0, angle: Math.PI, hp: MAX_HP, maxHp: MAX_HP,
+      ammo: WEAPONS.rifle.mag, reload: 0, cooldown: 0,
+      hurt: 0, flashOn: true, alive: true, fall: 0, moving: 0, hunger: MAX_HUNGER,
+      weapon: 'rifle', damage: 1, reloadMul: 1, stamina: MAX_STAMINA
     };
+    // A full magazine for each gun, kept while the other is in hand.
+    this.ammoStore = { rifle: WEAPONS.rifle.mag, shotgun: WEAPONS.shotgun.mag };
+    this.reloadFor = WEAPONS.rifle.reload;
+    this.best = readBest();
+    this.choices = [];
+    this.boss = null;
+    this.nightVision = 0;
+    this.nvOn = false;
+    this.gogglesT = 40;
     this.shake = 0;
     this.recoil = 0;
     this.grip = 0;    // how tight the survivor holds on after a grab
@@ -146,6 +199,12 @@ export class GameScene extends Scene {
     this.canBandGeo = own(new THREE.CylinderGeometry(0.106, 0.106, 0.09, 10));
     this.canBandMat = own(new THREE.MeshStandardMaterial({ color: 0xd9a441, roughness: 0.6 }));
 
+    // Night vision goggles: a strap and two lenses that glow in the dark.
+    this.lensGeo = own(new THREE.CylinderGeometry(0.11, 0.11, 0.06, 10).rotateX(Math.PI / 2));
+    this.lensMat = own(new THREE.MeshBasicMaterial({ color: 0x7ef0a0 }));
+    this.strapGeo = own(new THREE.BoxGeometry(0.46, 0.07, 0.08));
+    this.strapMat = own(new THREE.MeshStandardMaterial({ color: 0x24241f, roughness: 0.9 }));
+
     // A zombie's health, drawn above it once it has been hit.
     this.healthBarGeo = own(new THREE.PlaneGeometry(0.7, 0.09));
     this.barBackMat = own(new THREE.MeshBasicMaterial({
@@ -201,12 +260,29 @@ export class GameScene extends Scene {
     this.hpBar.appendChild(this.hpFill);
     hud.appendChild(this.hpBar);
 
-    this.foodText = addText('', {
+    // Stamina for running, above the food, with the health bar at the top.
+    this.staminaText = addText('', {
       ...TEXT, top: 'calc(env(safe-area-inset-top) + 58px)', left: '16px', fontSize: '13px'
+    });
+    this.staminaBar = document.createElement('div');
+    Object.assign(this.staminaBar.style, {
+      position: 'absolute', top: 'calc(env(safe-area-inset-top) + 78px)', left: '16px',
+      width: '180px', height: '10px', borderRadius: '6px', overflow: 'hidden',
+      background: 'rgba(255,255,255,0.18)'
+    });
+    this.staminaFill = document.createElement('div');
+    Object.assign(this.staminaFill.style, {
+      width: '100%', height: '100%', background: '#7ec8f0', transition: 'width 0.1s'
+    });
+    this.staminaBar.appendChild(this.staminaFill);
+    hud.appendChild(this.staminaBar);
+
+    this.foodText = addText('', {
+      ...TEXT, top: 'calc(env(safe-area-inset-top) + 94px)', left: '16px', fontSize: '13px'
     });
     this.foodBar = document.createElement('div');
     Object.assign(this.foodBar.style, {
-      position: 'absolute', top: 'calc(env(safe-area-inset-top) + 78px)', left: '16px',
+      position: 'absolute', top: 'calc(env(safe-area-inset-top) + 114px)', left: '16px',
       width: '180px', height: '10px', borderRadius: '6px', overflow: 'hidden',
       background: 'rgba(255,255,255,0.18)'
     });
@@ -216,6 +292,30 @@ export class GameScene extends Scene {
     });
     this.foodBar.appendChild(this.foodFill);
     hud.appendChild(this.foodBar);
+
+    // The thing that comes every fifth wave, with its health across the top.
+    this.bossWrap = document.createElement('div');
+    Object.assign(this.bossWrap.style, {
+      position: 'absolute', top: 'calc(env(safe-area-inset-top) + 44px)', left: '50%',
+      marginLeft: '-110px', width: '220px', height: '12px', borderRadius: '7px',
+      overflow: 'hidden', background: 'rgba(255,255,255,0.16)',
+      border: '1px solid rgba(255,120,60,0.7)', display: 'none'
+    });
+    this.bossFill = document.createElement('div');
+    Object.assign(this.bossFill.style, {
+      width: '100%', height: '100%', background: '#ff6a2a', transition: 'width 0.15s'
+    });
+    this.bossWrap.appendChild(this.bossFill);
+    hud.appendChild(this.bossWrap);
+    this.bossText = addText('', {
+      ...TEXT, top: 'calc(env(safe-area-inset-top) + 60px)', left: '0', right: '0',
+      textAlign: 'center', fontSize: '13px', color: '#ffb083', display: 'none'
+    });
+
+    this.nvText = addText('', {
+      ...TEXT, bottom: 'calc(env(safe-area-inset-bottom) + 72px)', left: '0', right: '0',
+      textAlign: 'center', fontSize: '16px', color: '#9bf0b0'
+    });
 
     this.scoreText = addText('', { ...TEXT, top, left: '0', right: '0', textAlign: 'center' });
     this.ammoText = addText('', {
@@ -299,6 +399,24 @@ export class GameScene extends Scene {
         onPress: () => this.toggleFlash(),
         style: { position: 'absolute', left: '36px', bottom: low, width: '72px', height: '72px' }
       });
+      // Running: held down, the survivor runs until the stamina is spent.
+      addButton({
+        icon: 'zap',
+        label: 'Sprint',
+        onPress: () => { this.input.sprintHeld = true; },
+        onRelease: () => { this.input.sprintHeld = false; },
+        style: { position: 'absolute', left: '120px', bottom: low, width: '72px', height: '72px' }
+      });
+      // The other gun, above the reload.
+      addButton({
+        icon: 'target',
+        label: 'Weapon',
+        onPress: () => this.switchWeapon(this.p.weapon === 'rifle' ? 'shotgun' : 'rifle'),
+        style: {
+          position: 'absolute', right: '140px',
+          bottom: 'calc(env(safe-area-inset-bottom) + 250px)', width: '72px', height: '72px'
+        }
+      });
     }
   }
 
@@ -318,6 +436,10 @@ export class GameScene extends Scene {
       }
     } else if (this.phase === 'paused') {
       if (input.pressed.has('Escape') || input.pressed.has('KeyP') || input.pressed.has('Enter')) this.resume();
+    } else if (this.phase === 'upgrade') {
+      if (input.pressed.has('Digit1')) this.chooseUpgrade(0);
+      else if (input.pressed.has('Digit2')) this.chooseUpgrade(1);
+      else if (input.pressed.has('Digit3')) this.chooseUpgrade(2);
     } else {
       this.step(dt);
     }
@@ -335,7 +457,10 @@ export class GameScene extends Scene {
     }
     if (input.pressed.has('KeyF')) this.toggleFlash();
     if (input.pressed.has('KeyR')) this.reload();
+    if (input.pressed.has('Digit1')) this.switchWeapon('rifle');
+    if (input.pressed.has('Digit2')) this.switchWeapon('shotgun');
     this.updateAtmosphere(dt);
+    this.updateNightVision(dt);
     this.updateSurvival(dt);
 
     // Turning: the mouse, a drag, the right stick, or Q and E. The view turns
@@ -351,12 +476,16 @@ export class GameScene extends Scene {
     const fz = Math.cos(p.angle);
     const rx = -fz;
     const rz = fx;
-    p.x = clamp(p.x + (fx * move.forward + rx * move.strafe) * SPEED * dt, -ARENA, ARENA);
-    p.z = clamp(p.z + (fz * move.forward + rz * move.strafe) * SPEED * dt, -ARENA, ARENA);
-    pushOut(this.obstacles, p, 0.4);
     p.moving = Math.min(1, Math.hypot(move.forward, move.strafe));
+    // Running is faster, and spends the stamina that fills up again when it stops.
+    const sprinting = input.sprint() && p.stamina > 1 && p.moving > 0.1;
+    p.stamina = clamp(p.stamina + (sprinting ? -SPRINT_DRAIN : STAMINA_REGEN) * dt, 0, MAX_STAMINA);
+    const speed = SPEED * (sprinting ? SPRINT_SPEED : 1);
+    p.x = clamp(p.x + (fx * move.forward + rx * move.strafe) * speed * dt, -ARENA, ARENA);
+    p.z = clamp(p.z + (fz * move.forward + rz * move.strafe) * speed * dt, -ARENA, ARENA);
+    pushOut(this.obstacles, p, 0.4);
     if (p.moving > 0.1) {
-      this.stepDist += SPEED * p.moving * dt;
+      this.stepDist += speed * p.moving * dt;
       if (this.stepDist >= STEP_DISTANCE) {
         this.stepDist = 0;
         sfx.step();
@@ -369,11 +498,15 @@ export class GameScene extends Scene {
       p.reload -= dt;
       // The sounds of the reload, at the moments the hands make them: the old mag
       // comes out at the start, the new one goes in near the end.
-      if (before > RELOAD * 0.85 && p.reload <= RELOAD * 0.85) sfx.magOut();
-      if (before > RELOAD * 0.3 && p.reload <= RELOAD * 0.3) sfx.magIn();
+      if (before > this.reloadFor * 0.85 && p.reload <= this.reloadFor * 0.85) sfx.magOut();
+      if (before > this.reloadFor * 0.3 && p.reload <= this.reloadFor * 0.3) {
+        sfx.magIn();
+        if (p.weapon === 'shotgun') sfx.pump();
+      }
       if (p.reload <= 0) {
         p.reload = 0;
-        p.ammo = MAG;
+        p.ammo = WEAPONS[p.weapon].mag;
+        this.ammoStore[p.weapon] = p.ammo;
         sfx.bolt();
       }
     }
@@ -403,6 +536,7 @@ export class GameScene extends Scene {
 
   fire() {
     const p = this.p;
+    const def = WEAPONS[p.weapon];
     if (p.reload > 0) return;
     if (p.ammo <= 0) {
       this.reload();
@@ -411,27 +545,37 @@ export class GameScene extends Scene {
       return;
     }
     p.ammo -= 1;
-    p.cooldown = FIRE_GAP;
-    this.recoil = 1;
+    this.ammoStore[p.weapon] = p.ammo;
+    p.cooldown = def.gap;
+    this.recoil = def.kick;
     this.muzzleLight.intensity = 90;
-    sfx.shoot();
-    // The bolt cycles back a moment after the round leaves the barrel.
-    this.boltIn = 0.09;
+    if (p.weapon === 'shotgun') sfx.shotgun();
+    else sfx.shoot();
+    // The action cycles back a moment after the round leaves the barrel.
+    this.boltIn = p.weapon === 'shotgun' ? 0.24 : 0.09;
 
-    // A hitscan shot: the nearest zombie the ray passes through, unless a wall
-    // comes first.
-    const spread = (Math.random() - 0.5) * 0.05;
-    const angle = this.input.fireHeld ? this.snapAim(p.angle + spread) : p.angle + spread;
-    const dx = Math.sin(angle);
-    const dz = Math.cos(angle);
-    // The shot starts at the muzzle, so the ray and the tracer leave the rifle.
+    // The shots start at the muzzle, so the rays and the tracers leave the gun.
     this.vm.muzzle.getWorldPosition(this.muzzlePos);
     const ox = this.muzzlePos.x;
     const oz = this.muzzlePos.z;
     // A shot is loud: every zombie within earshot turns towards the survivor.
-    this.makeNoise(ox, oz, 24);
+    this.makeNoise(ox, oz, def.noise);
 
-    let range = rayDistance(this.obstacles, ox, oz, dx, dz, RANGE);
+    for (let pellet = 0; pellet < def.pellets; pellet += 1) {
+      const spread = (Math.random() - 0.5) * def.spread;
+      const angle = this.input.fireHeld ? this.snapAim(p.angle + spread) : p.angle + spread;
+      this.shootRay(ox, oz, angle, def);
+    }
+    this.ejectCasing();
+  }
+
+  /// One bullet or pellet: the nearest zombie the ray passes through, unless a
+  /// wall comes first.
+  shootRay(ox, oz, angle, def) {
+    const p = this.p;
+    const dx = Math.sin(angle);
+    const dz = Math.cos(angle);
+    let range = rayDistance(this.obstacles, ox, oz, dx, dz, def.range);
     const wall = range;
     let target = null;
     for (const zombie of this.zombies) {
@@ -447,11 +591,28 @@ export class GameScene extends Scene {
     }
     this.spawnTracer(ox, oz, angle, Math.max(0.4, range), this.muzzlePos.y);
     if (target) {
-      this.hitZombie(target, ox + dx * range, oz + dz * range, dx, dz);
-    } else if (wall < RANGE) {
-      this.spawnDebris(ox + dx * wall, this.muzzlePos.y, oz + dz * wall, 6, this.dustGeo, this.dustMat, 0.9, 0.5);
+      this.hitZombie(target, ox + dx * range, oz + dz * range, dx, dz, p.damage);
+    } else if (wall < def.range) {
+      this.spawnDebris(ox + dx * wall, this.muzzlePos.y, oz + dz * wall, 4, this.dustGeo, this.dustMat, 0.9, 0.5);
     }
-    this.ejectCasing();
+  }
+
+  /// Puts the other gun in the hands. Each gun keeps its own magazine, so a swap
+  /// in the middle of a fight costs the moment it takes.
+  switchWeapon(name) {
+    const p = this.p;
+    if (p.weapon === name || p.reload > 0) return;
+    p.weapon = name;
+    p.ammo = this.ammoStore[name];
+    p.cooldown = 0.3;
+    this.recoil = 0.4;
+    this.vm.root.visible = false;
+    this.vm = this.viewmodels[name];
+    this.vm.root.visible = true;
+    this.muzzleLight.removeFromParent();
+    this.vm.muzzle.add(this.muzzleLight);
+    sfx.magIn();
+    haptic('tick');
   }
 
   /// Touch aim assist: a shot that is almost on a zombie turns onto it, so a thumb
@@ -464,7 +625,7 @@ export class GameScene extends Scene {
       if (z.dead) continue;
       const bearing = Math.atan2(z.x - p.x, z.z - p.z);
       const diff = Math.abs(Math.atan2(Math.sin(bearing - angle), Math.cos(bearing - angle)));
-      if (diff < bestDiff && Math.hypot(z.x - p.x, z.z - p.z) < RANGE) {
+      if (diff < bestDiff && Math.hypot(z.x - p.x, z.z - p.z) < WEAPONS[p.weapon].range) {
         best = bearing;
         bestDiff = diff;
       }
@@ -497,8 +658,10 @@ export class GameScene extends Scene {
 
   reload() {
     const p = this.p;
-    if (p.reload > 0 || p.ammo === MAG) return;
-    p.reload = RELOAD;
+    const def = WEAPONS[p.weapon];
+    if (p.reload > 0 || p.ammo === def.mag) return;
+    this.reloadFor = def.reload * p.reloadMul;
+    p.reload = this.reloadFor;
   }
 
   toggleFlash() {
@@ -506,8 +669,8 @@ export class GameScene extends Scene {
     this.flash.intensity = this.p.flashOn ? 120 : 0;
   }
 
-  hitZombie(zombie, x, z, dx, dz) {
-    zombie.hp -= 1;
+  hitZombie(zombie, x, z, dx, dz, damage = 1) {
+    zombie.hp -= damage;
     zombie.x += dx * 0.25;
     zombie.z += dz * 0.25;
     this.spawnBlood(x, 1.4, z, 5);
@@ -537,8 +700,13 @@ export class GameScene extends Scene {
     haptic('impact');
     this.spawnBlood(zombie.x, 1, zombie.z, 14);
     this.spawnPool(zombie.x, zombie.z, 0.9);
-    // Supplies are scarce: a kill rarely drops anything.
-    if (Math.random() < 0.09) {
+    // The big one always leaves something behind to heal with.
+    if (zombie.def.boss) {
+      this.boss = null;
+      this.spawnPickup(zombie.x, zombie.z, 'health', 60);
+      this.spawnPickup(zombie.x + 1.2, zombie.z, 'ammo', 60);
+      this.showBanner('Boss down', 2.5);
+    } else if (Math.random() < 0.09) {
       const roll = Math.random();
       this.spawnPickup(zombie.x, zombie.z, roll < 0.35 ? 'health' : roll < 0.65 ? 'ammo' : 'food');
     }
@@ -560,12 +728,19 @@ export class GameScene extends Scene {
     this.p.alive = false;
     this.p.fall = 0;
     this.phase = 'over';
+    const record = saveBest(this.score, this.wave);
+    this.best = record;
+    if (record.isNew) {
+      sfx.wave();
+      this.showBanner('New best!', 3);
+    }
     this.showOverlay(
       'You died',
       this.summary(),
       'refresh-cw',
       () => this.game.start(this.constructor),
-      hasTouch() ? 'Tap to try again' : 'Press Enter to try again'
+      hasTouch() ? 'Tap to try again' : 'Press Enter to try again',
+      `Best  ${record.score}  ·  wave ${record.wave}`
     );
   }
 
@@ -594,22 +769,27 @@ export class GameScene extends Scene {
     this.phase = 'playing';
   }
 
-  showOverlay(title, detail, icon, onPress, hint) {
+  showOverlay(title, detail, icon, onPress, hint, extra = '') {
     this.clearOverlay();
     // The overlay's buttons need the cursor, so let go of the mouse.
     document.exitPointerLock?.();
     const style = { ...TEXT, left: '0', right: '0', textAlign: 'center' };
     this.overlay.push(
-      addText(title, { ...style, top: '30%', fontSize: '36px', fontWeight: '800' }),
-      addText(detail, { ...style, top: 'calc(30% + 52px)', fontSize: '16px' }),
+      addText(title, { ...style, top: '28%', fontSize: '36px', fontWeight: '800' }),
+      addText(detail, { ...style, top: 'calc(28% + 52px)', fontSize: '16px' }),
       addButton({
         icon,
         label: title,
         onPress,
-        style: { position: 'absolute', left: '50%', top: '46%', marginLeft: '-32px' }
+        style: { position: 'absolute', left: '50%', top: '44%', marginLeft: '-32px' }
       }),
-      addText(hint, { ...style, top: 'calc(46% + 84px)', fontSize: '15px', opacity: '0.75' })
+      addText(hint, { ...style, top: 'calc(44% + 84px)', fontSize: '15px', opacity: '0.75' })
     );
+    if (extra) {
+      this.overlay.push(addText(extra, {
+        ...style, top: 'calc(28% + 78px)', fontSize: '16px', color: '#ffd24a'
+      }));
+    }
   }
 
   clearOverlay() {
@@ -670,10 +850,12 @@ export class GameScene extends Scene {
 
       const startX = z.x;
       const startZ = z.z;
-      z.x += mx * z.speed * pace * dt;
-      z.z += mz * z.speed * pace * dt;
+      // The big one charges the last few metres at a run.
+      const charge = z.def.boss && z.alert && distance > 2 && distance < 9 ? 1.9 : 1;
+      z.x += mx * z.speed * pace * charge * dt;
+      z.z += mz * z.speed * pace * charge * dt;
       pushOut(this.obstacles, z, z.radius);
-      if (Math.hypot(z.x - startX, z.z - startZ) < z.speed * pace * dt * 0.25) {
+      if (Math.hypot(z.x - startX, z.z - startZ) < z.speed * pace * charge * dt * 0.25) {
         z.stuck += dt;
       } else {
         z.stuck = 0;
@@ -709,6 +891,14 @@ export class GameScene extends Scene {
             sfx.bite();
             haptic('bite');
             this.hurtPlayer(z.def.damage);
+            // The big one throws the survivor off their feet and back.
+            if (z.def.boss) {
+              const away = Math.max(0.001, distance);
+              p.x = clamp(p.x + (dx / away) * 2.4, -ARENA, ARENA);
+              p.z = clamp(p.z + (dz / away) * 2.4, -ARENA, ARENA);
+              pushOut(this.obstacles, p, 0.4);
+              this.shake = 0.9;
+            }
           }
         }
       } else if (z.alert && distance < 1.9 && z.cooldown <= 0 && p.alive && z.stagger <= 0) {
@@ -809,6 +999,30 @@ export class GameScene extends Scene {
     }
   }
 
+  /// The goggles: the night turns green and bright, the dark edge of the town
+  /// pulls back and the view widens. It all goes back when they run out.
+  applyNightVision(on) {
+    if (this.nvOn === on) return;
+    this.nvOn = on;
+    this.hemi.intensity = on ? 2.2 : 0.55;
+    this.moon.intensity = on ? 1.5 : 0.45;
+    this.moon.color.set(on ? 0xa8ffb0 : 0x9fb0ee);
+    this.root.fog.near = on ? 22 : 9;
+    this.root.fog.far = on ? 74 : 34;
+    this.root.fog.color.set(on ? 0x0b1a10 : 0x030409);
+    this.root.background.set(on ? 0x0b1a10 : 0x030409);
+    this.crosshair.style.borderColor = on ? 'rgba(150,255,170,0.95)' : 'rgba(240,246,255,0.85)';
+  }
+
+  updateNightVision(dt) {
+    if (this.nightVision <= 0) {
+      this.applyNightVision(false);
+      return;
+    }
+    this.nightVision = Math.max(0, this.nightVision - dt);
+    this.applyNightVision(true);
+  }
+
   pickKind() {
     const roll = Math.random();
     const w = this.wave;
@@ -820,8 +1034,7 @@ export class GameScene extends Scene {
     return 'walker';
   }
 
-  spawnZombie() {
-    const kind = this.pickKind();
+  spawnZombie(kind = this.pickKind()) {
     const def = ZOMBIES[kind];
     const angle = Math.random() * Math.PI * 2;
     const reach = 26 + Math.random() * 4;
@@ -847,7 +1060,7 @@ export class GameScene extends Scene {
     rig.root.add(blob);
 
     this.root.add(rig.root);
-    this.zombies.push({
+    const zombie = {
       def, rig, x, z, bar, barFill: fill,
       hp: def.hp,
       speed: def.speed * (0.9 + Math.random() * 0.2),
@@ -868,10 +1081,30 @@ export class GameScene extends Scene {
       fallSide: 1,
       fall: 0,
       age: 0
-    });
+    };
+    this.zombies.push(zombie);
+    if (def.boss) {
+      this.boss = zombie;
+      zombie.alert = true;
+    }
+    return zombie;
+  }
+
+  /// The big one, every fifth wave.
+  spawnBoss() {
+    this.spawnZombie('boss');
+    sfx.boss();
+    this.showBanner(`Wave ${this.wave}  ·  something big`, 3);
   }
 
   updateWaves(dt) {
+    // Goggles turn up now and then, wherever the survivor is.
+    this.gogglesT -= dt;
+    if (this.gogglesT <= 0) {
+      this.gogglesT = 55 + Math.random() * 40;
+      this.spawnGoggles();
+    }
+
     if (this.intermission > 0) {
       this.intermission -= dt;
       if (this.intermission <= 0) this.startWave();
@@ -883,9 +1116,57 @@ export class GameScene extends Scene {
         this.spawnTimer = this.spawnGap;
       }
     } else if (!this.zombies.some((z) => !z.dead)) {
-      this.intermission = 4;
-      this.showBanner(`Wave ${this.wave} cleared`, 3);
+      // The wave is cleared: a choice of one card before the next begins.
+      this.phase = 'upgrade';
+      this.showUpgrade();
     }
+  }
+
+  /// The three cards offered between waves. A click or a key picks one.
+  showUpgrade() {
+    this.clearOverlay();
+    document.exitPointerLock?.();
+    const style = { ...TEXT, left: '0', right: '0', textAlign: 'center' };
+    this.overlay.push(addText(`Wave ${this.wave} cleared`, {
+      ...style, top: '18%', fontSize: '30px', fontWeight: '800'
+    }));
+    const tops = ['34%', '50%', '66%'];
+    UPGRADES.forEach((item, i) => {
+      const top = tops[i];
+      this.overlay.push(
+        addText(`${i + 1}.  ${item.title}`, {
+          ...style, top, fontSize: '22px', fontWeight: '700'
+        }),
+        addText(item.detail, {
+          ...style, top: `calc(${top} + 30px)`, fontSize: '15px', opacity: '0.82'
+        }),
+        addButton({
+          icon: item.icon,
+          label: `${item.title}: ${item.detail}`,
+          onPress: () => this.chooseUpgrade(i),
+          style: {
+            position: 'absolute', left: '18px', top: `calc(${top} - 8px)`,
+            width: '52px', height: '52px'
+          }
+        })
+      );
+    });
+    this.overlay.push(addText(hasTouch() ? 'Tap a card' : 'Press 1, 2 or 3', {
+      ...style, top: 'calc(66% + 96px)', fontSize: '15px', opacity: '0.72'
+    }));
+  }
+
+  chooseUpgrade(index) {
+    if (this.phase !== 'upgrade') return;
+    const item = UPGRADES[index];
+    if (!item) return;
+    item.apply(this.p);
+    this.clearOverlay();
+    this.phase = 'playing';
+    this.intermission = 3;
+    sfx.upgrade();
+    haptic('tick');
+    this.showBanner(`${item.title}  ·  ${item.detail}`, 2.5);
   }
 
   startWave() {
@@ -897,6 +1178,7 @@ export class GameScene extends Scene {
     for (let i = 0; i < 2 + Math.floor(this.wave / 2); i++) this.spawnFood();
     this.showBanner(`Wave ${this.wave}`, 2.5);
     sfx.wave();
+    if (this.wave % BOSS_WAVE === 0) this.spawnBoss();
   }
 
   spawnPickup(x, z, kind, ttl = 25) {
@@ -907,6 +1189,15 @@ export class GameScene extends Scene {
       const band = new THREE.Mesh(this.canBandGeo, this.canBandMat);
       band.position.y = 0.16;
       group.add(can, band);
+    } else if (kind === 'goggles') {
+      const strap = new THREE.Mesh(this.strapGeo, this.strapMat);
+      strap.position.y = 0.2;
+      group.add(strap);
+      for (const x of [-0.12, 0.12]) {
+        const lens = new THREE.Mesh(this.lensGeo, this.lensMat);
+        lens.position.set(x, 0.2, 0.1);
+        group.add(lens);
+      }
     } else {
       const base = new THREE.Mesh(this.pickupGeo, kind === 'health' ? this.whiteMat : this.ammoMat);
       base.position.y = 0.06;
@@ -940,6 +1231,18 @@ export class GameScene extends Scene {
     this.spawnPickup(at.x, at.z, 'food', 90);
   }
 
+  /// Goggles somewhere in the town, 10 to 20 metres from the survivor.
+  spawnGoggles() {
+    const angle = Math.random() * Math.PI * 2;
+    const reach = 10 + Math.random() * 10;
+    const at = {
+      x: clamp(this.p.x + Math.cos(angle) * reach, -ARENA + 1, ARENA - 1),
+      z: clamp(this.p.z + Math.sin(angle) * reach, -ARENA + 1, ARENA - 1)
+    };
+    pushOut(this.obstacles, at, 0.5);
+    this.spawnPickup(at.x, at.z, 'goggles', 70);
+  }
+
   /// Hunger falls with time, faster when walking. Once it runs out, it eats away at health.
   updateSurvival(dt) {
     const p = this.p;
@@ -959,9 +1262,20 @@ export class GameScene extends Scene {
       const near = Math.hypot(pickup.x - p.x, pickup.z - p.z) < 1.1;
       if (!near && pickup.age <= pickup.ttl) return true;
       if (near) {
-        if (pickup.kind === 'health') p.hp = Math.min(MAX_HP, p.hp + 25);
-        else if (pickup.kind === 'food') p.hunger = Math.min(MAX_HUNGER, p.hunger + FOOD_GAIN);
-        else p.ammo = MAG;
+        if (pickup.kind === 'health') {
+          p.hp = Math.min(p.maxHp, p.hp + 25);
+        } else if (pickup.kind === 'food') {
+          p.hunger = Math.min(MAX_HUNGER, p.hunger + FOOD_GAIN);
+        } else if (pickup.kind === 'goggles') {
+          this.nightVision = NIGHT_VISION;
+          sfx.goggles();
+          haptic('impact');
+        } else {
+          // Ammunition fills both guns.
+          this.ammoStore.rifle = WEAPONS.rifle.mag;
+          this.ammoStore.shotgun = WEAPONS.shotgun.mag;
+          p.ammo = this.ammoStore[p.weapon];
+        }
         sfx.pickup();
       }
       this.root.remove(pickup.mesh);
@@ -1072,8 +1386,18 @@ export class GameScene extends Scene {
     cam.lookAt(p.x + Math.sin(p.angle) * 10, eye - 0.15, p.z + Math.cos(p.angle) * 10);
     cam.rotateZ(Math.sin(this.time * 4) * 0.01 * p.moving + p.fall * 1.3);
 
-    this.vm.root.position.copy(cam.position);
-    this.vm.root.quaternion.copy(cam.quaternion);
+    // The guns and the arms ride the camera, and so does the flashlight.
+    for (const rig of [this.viewmodels.rifle.root, this.viewmodels.shotgun.root, this.lightRig]) {
+      rig.position.copy(cam.position);
+      rig.quaternion.copy(cam.quaternion);
+    }
+
+    // Goggles widen the view, and the town comes closer when they run out.
+    const fov = this.baseFov + (this.nvOn ? 7 : 0);
+    if (cam.fov !== fov) {
+      cam.fov = fov;
+      cam.updateProjectionMatrix();
+    }
   }
 
   updateHUD(dt) {
@@ -1081,14 +1405,33 @@ export class GameScene extends Scene {
     let alive = 0;
     for (const z of this.zombies) if (!z.dead) alive += 1;
 
-    this.setText(this.hpText, 'hp', `HP ${Math.ceil(p.hp)}`);
-    this.hpFill.style.width = `${p.hp}%`;
+    this.setText(this.hpText, 'hp', `HP ${Math.ceil(p.hp)} / ${p.maxHp}`);
+    this.hpFill.style.width = `${(p.hp / p.maxHp) * 100}%`;
+    this.setText(this.staminaText, 'stamina', `Stamina ${Math.ceil(p.stamina)}`);
+    this.staminaFill.style.width = `${(p.stamina / MAX_STAMINA) * 100}%`;
+    this.staminaFill.style.background = p.stamina <= 15 ? '#e0463c' : '#7ec8f0';
     this.setText(this.foodText, 'food', `Food ${Math.ceil(p.hunger)}`);
-    this.foodFill.style.width = `${p.hunger}%`;
+    this.foodFill.style.width = `${(p.hunger / MAX_HUNGER) * 100}%`;
     this.foodFill.style.background = p.hunger <= 20 ? '#e0463c' : '#d9a441';
     this.setText(this.scoreText, 'score', `Wave ${this.wave}  ·  ${alive} left  ·  ${this.score}`);
-    this.setText(this.ammoText, 'ammo', p.reload > 0 ? 'Reloading...' : `${p.ammo} / ${MAG}`);
-    this.ammoText.style.color = p.ammo <= 5 && p.reload <= 0 ? '#ff8a6a' : TEXT.color;
+    const gun = WEAPONS[p.weapon];
+    this.setText(this.ammoText, 'ammo',
+      p.reload > 0 ? `Reloading ${gun.name}...` : `${gun.name}  ${p.ammo} / ${gun.mag}`);
+    this.ammoText.style.color = p.ammo <= 2 && p.reload <= 0 ? '#ff8a6a' : TEXT.color;
+    // The boss's health across the top, while it is up.
+    if (this.boss && !this.boss.dead) {
+      this.bossWrap.style.display = 'block';
+      this.bossText.style.display = 'block';
+      this.bossFill.style.width = `${Math.max(0, this.boss.hp / this.boss.def.hp) * 100}%`;
+      this.setText(this.bossText, 'boss', 'THE BIG ONE');
+    } else {
+      if (this.bossWrap.style.display !== 'none') {
+        this.bossWrap.style.display = 'none';
+        this.bossText.style.display = 'none';
+        this.setText(this.bossText, 'boss', '');
+      }
+    }
+    this.setText(this.nvText, 'nv', this.nightVision > 0 ? `Night vision ${Math.ceil(this.nightVision)}s` : '');
     // The red edge flashes when hit, and stays faintly on, pulsing with each
     // heartbeat, while the survivor is badly hurt.
     const low = p.hp < 40 ? 1 - p.hp / 40 : 0;
@@ -1184,7 +1527,9 @@ export class GameScene extends Scene {
     g.stroke();
 
     for (const pickup of this.pickups) {
-      g.fillStyle = pickup.kind === 'health' ? '#7ef0a0' : '#e8c766';
+      if (pickup.kind === 'health') g.fillStyle = '#7ef0a0';
+      else if (pickup.kind === 'goggles') g.fillStyle = '#9bf0b0';
+      else g.fillStyle = '#e8c766';
       g.beginPath();
       const [sx, sy] = this.radarSpot(pickup.x, pickup.z);
       g.arc(sx, sy, 5, 0, Math.PI * 2);
@@ -1193,11 +1538,12 @@ export class GameScene extends Scene {
 
     for (const z of this.zombies) {
       if (z.dead) continue;
-      const brute = z.def === ZOMBIES.brute;
-      g.fillStyle = brute ? '#ff8a3d' : '#ff4b4b';
+      // Anything much bigger than a person is a danger worth its own colour.
+      const big = z.def.scale > 1.2;
+      g.fillStyle = z.def.boss ? '#ff2a1a' : big ? '#ff8a3d' : '#ff4b4b';
       g.beginPath();
       const [sx, sy] = this.radarSpot(z.x, z.z);
-      g.arc(sx, sy, brute ? 7 : 5, 0, Math.PI * 2);
+      g.arc(sx, sy, z.def.boss ? 9 : big ? 7 : 5, 0, Math.PI * 2);
       g.fill();
     }
 
@@ -1221,10 +1567,12 @@ export class GameScene extends Scene {
 
   resize(width, height) {
     // The vertical field of view widens on a tall phone so the sides stay in view,
-    // within limits, so a wide window is not fish-eyed.
+    // within limits, so a wide window is not fish-eyed. The goggles widen it a
+    // little further while they last (see updateCamera).
     const cam = this.game.camera;
     const vertical = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(36)) / (width / height));
-    cam.fov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(vertical), 55, 80);
+    this.baseFov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(vertical), 55, 80);
+    cam.fov = this.baseFov + (this.nvOn ? 7 : 0);
     cam.updateProjectionMatrix();
   }
 

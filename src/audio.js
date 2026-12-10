@@ -132,6 +132,30 @@ export const sfx = {
   shoot() {
     gunshot(0.9);
   },
+  // The shotgun: a wider, heavier blast than the rifle's, and the pump after it.
+  shotgun() {
+    gunshot(1.1);
+    burst(0.4, 'lowpass', 500, 1.1);
+    tone('sine', 95, 28, 0.35, 0.9);
+  },
+  pump() {
+    burst(0.05, 'bandpass', 1500, 0.4);
+    tone('square', 360, 200, 0.07, 0.09);
+  },
+  // A card taken between the waves, and the goggles coming on.
+  upgrade() {
+    tone('triangle', 440, 880, 0.22, 0.2);
+    tone('sine', 660, 1320, 0.3, 0.12);
+  },
+  goggles() {
+    tone('sine', 280, 1240, 0.5, 0.18);
+    burst(0.25, 'highpass', 2200, 0.18);
+  },
+  // The thing that comes every fifth wave, heard all over the town.
+  boss() {
+    tone('sawtooth', 72, 38, 1.2, 0.45);
+    burst(0.7, 'lowpass', 260, 0.5);
+  },
   // The bolt: the metal click after a shot as the next round is chambered.
   bolt() {
     burst(0.02, 'highpass', 4500, 0.35);
