@@ -1,53 +1,66 @@
-// The starting screen. Replace it, or add scenes alongside it and switch with
-// this.game.start(OtherScene).
+// The title screen: the game's name and one way in. Any tap, Enter or Space
+// starts the game, and the sound is unlocked on that same press, which iOS
+// requires before any audio can play.
 
 import * as THREE from 'three';
 import { Scene } from '../scene.js';
-import { addText } from '../hud.js';
-import { themeColor } from '../theme.js';
+import { addButton, addText, clearHUD } from '../hud.js';
+import { registerIcons } from '../icons.js';
+import { unlockAudio } from '../audio.js';
+import { addFullscreenButton } from '../fullscreen.js';
+import { Input, hasTouch } from '../input.js';
+import { GameScene } from './GameScene.js';
 
 export class BootScene extends Scene {
   create() {
-    // A MeshStandardMaterial with nothing lighting it renders pure black, so
-    // every scene needs at least one light. Ambient fills the shadows, the
-    // directional gives the shape somewhere to catch.
-    this.root.add(new THREE.AmbientLight(0xffffff, 1.2));
+    registerIcons(['play']);
+    this.root.background = new THREE.Color(0x070a12);
+    this.input = new Input();
+    this.releaseFullscreen = addFullscreenButton({
+      position: 'absolute', top: 'calc(env(safe-area-inset-top) + 14px)', right: '16px'
+    });
 
-    const key = new THREE.DirectionalLight(0xffffff, 2);
-    key.position.set(3, 6, 4);
-    this.root.add(key);
-
-    this.cube = new THREE.Mesh(
-      new THREE.BoxGeometry(2, 2, 2),
-      new THREE.MeshStandardMaterial({
-        color: themeColor('--fg'),
-        roughness: 0.35,
-        metalness: 0.1
-      })
-    );
-    this.root.add(this.cube);
-
-    this.label = addText('Ready to build.', {
-      top: 'calc(env(safe-area-inset-top) + 24px)',
+    const text = {
+      color: '#eef2ff',
+      textShadow: '0 2px 8px rgba(0,0,0,0.85)',
       left: '0',
       right: '0',
       textAlign: 'center'
+    };
+    addText('ZOMBIE 3D', {
+      ...text, top: '26%', fontSize: '44px', fontWeight: '900', letterSpacing: '4px'
+    });
+    addText('Hold the town. Keep moving.', {
+      ...text, top: 'calc(26% + 60px)', fontSize: '16px', opacity: '0.8'
+    });
+    addButton({
+      icon: 'play',
+      label: 'Start',
+      onPress: () => this.start(),
+      style: { position: 'absolute', left: '50%', top: '50%', marginLeft: '-32px', marginTop: '-32px' }
+    });
+    addText(hasTouch() ? 'Tap to start' : 'Press Enter to start', {
+      ...text, top: 'calc(50% + 48px)', fontSize: '15px', opacity: '0.75'
     });
   }
 
-  update(dt) {
-    // Multiplied by dt, never by a per-frame constant: the same code has to
-    // turn at the same speed on a 60Hz and a 120Hz screen.
-    this.cube.rotation.y += dt * 0.8;
-    this.cube.rotation.x += dt * 0.3;
+  update() {
+    const { input } = this;
+    if (input.tapped || input.pressed.has('Enter') || input.pressed.has('Space')) {
+      this.start();
+      return;
+    }
+    input.endFrame();
   }
 
-  resize(width, height) {
-    // Pull the camera back on a narrow panel so the subject still fits.
-    this.game.camera.position.z = width < height ? 8 : 6;
+  start() {
+    unlockAudio();
+    this.game.start(GameScene);
   }
 
   dispose() {
-    this.label.remove();
+    this.input.dispose();
+    this.releaseFullscreen?.();
+    clearHUD();
   }
 }

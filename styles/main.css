@@ -73,3 +73,28 @@ html, body {
   font-weight: 600;
   color: var(--fg);
 }
+
+
+
+/* The on-screen sticks: a ring to thumb-size, the knob follows the thumb. */
+.stick {
+  position: absolute;
+  bottom: calc(env(safe-area-inset-bottom) + 24px);
+  width: 120px;
+  height: 120px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.07);
+  border: 2px solid rgba(255, 255, 255, 0.2);
+  touch-action: none;
+}
+
+.stick-knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 52px;
+  height: 52px;
+  margin: -26px 0 0 -26px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.35);
+}
