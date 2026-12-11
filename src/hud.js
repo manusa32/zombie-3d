@@ -32,6 +32,13 @@ export function addButton({ icon, label, onPress, onRelease, style = {} }) {
     button.setPointerCapture(event.pointerId);
     onPress?.(event);
   });
+  // Pointer presses are handled above; detail === 0 is the keyboard activation.
+  button.addEventListener('click', (event) => {
+    if (event.detail === 0) {
+      onPress?.(event);
+      onRelease?.(event);
+    }
+  });
 
   if (onRelease) {
     for (const type of ['pointerup', 'pointercancel']) {

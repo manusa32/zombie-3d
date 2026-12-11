@@ -15,6 +15,7 @@ import { ARENA, buildTown, clamp, pushOut, rayDistance } from '../world.js';
 import { ZOMBIES, animate, animateViewmodel, createViewmodel, createZombie } from '../characters.js';
 import { readBest, saveBest } from '../records.js';
 import { readChallenge, shareRun, submitRun } from '../online.js';
+import { CoopState } from '../coop.js';
 
 const MAX_HP = 100;
 const SPEED = 5.4;
@@ -77,9 +78,14 @@ const UPGRADES = [
 const TEXT = { color: '#eef2ff', textShadow: '0 1px 4px rgba(0,0,0,0.85)' };
 
 export class GameScene extends Scene {
+  constructor(game, roomSession = null) {
+    super(game);
+    this.roomSession = roomSession;
+  }
+
   create() {
     const { root } = this;
-    registerIcons(['crosshair', 'flashlight', 'refresh-cw', 'pause', 'play', 'target', 'zap', 'heart', 'share-2']);
+    registerIcons(['crosshair', 'flashlight', 'refresh-cw', 'pause', 'play', 'target', 'zap', 'heart', 'share-2', 'copy']);
 
     // Close, dark fog: the town fades into the night, and the dead come out of it.
     root.background = new THREE.Color(0x030409);
@@ -143,6 +149,9 @@ export class GameScene extends Scene {
     this.stepDist = 0; // metres walked since the last footfall
     this.score = 0;
     this.kills = 0;
+    this.nextEntityId = 1;
+    this.coopIntent = { forward: 0, strafe: 0 };
+
     this.wave = 0;
     this.intermission = 2;
     this.toSpawn = 0;
@@ -231,12 +240,16 @@ export class GameScene extends Scene {
         if (this.phase === 'playing') this.togglePause();
       }
     });
+    this.coopDefs = { WEAPONS, SPEED, ARENA };
+    this.coop = this.roomSession ? new CoopState(this, this.roomSession) : null;
     this.buildHUD();
     startAmbience();
 
     // Tins are already lying about the town when the night starts, so the first
     // minutes are not spent with an empty stomach.
-    for (let i = 0; i < 12; i++) this.spawnFood();
+    if (this.coop?.role !== 'guest') {
+      for (let i = 0; i < 12; i++) this.spawnFood();
+    }
   }
 
   buildHUD() {
@@ -332,6 +345,12 @@ export class GameScene extends Scene {
     });
 
     this.scoreText = addText('', { ...TEXT, top, left: '0', right: '0', textAlign: 'center' });
+    if (this.roomSession) {
+      this.roomHudText = addText(`ROOM ${this.roomSession.code} · ${this.roomSession.role.toUpperCase()}`, {
+        ...TEXT, top: 'calc(env(safe-area-inset-top) + 198px)', right: '18px',
+        textAlign: 'right', fontSize: '12px', color: '#9bf0b0'
+      });
+    }
     this.ammoText = addText('', {
       ...TEXT, bottom, left: '0', right: '0', textAlign: 'center', fontSize: '22px'
     });
@@ -439,13 +458,22 @@ export class GameScene extends Scene {
     this.time += dt;
     this.p.hurt = Math.max(0, this.p.hurt - dt);
 
+    if (this.coop?.role === 'guest') {
+      this.stepGuest(dt);
+      this.coop.update(dt);
+      this.updateCamera(dt);
+      this.updateHUD(dt);
+      input.endFrame();
+      return;
+    }
+
     if (this.phase === 'over') {
       this.updateDeath(dt);
       // Wait for the fall to finish, so a shot held through the death does not restart the game.
       const ready = this.p.fall >= 1 &&
         (input.tapped || input.pressed.has('Enter') || input.pressed.has('Space') || input.pressed.has('KeyR'));
       if (ready) {
-        this.game.start(this.constructor);
+        this.game.start(this.constructor, this.roomSession);
         return;
       }
     } else if (this.phase === 'paused') {
@@ -460,7 +488,65 @@ export class GameScene extends Scene {
 
     this.updateCamera(dt);
     this.updateHUD(dt);
+    this.coop?.update(dt);
     input.endFrame();
+  }
+
+  stepGuest(dt) {
+    const { input, p } = this;
+    if (this.phase === 'upgrade') {
+      if (input.pressed.has('Digit1')) this.chooseUpgrade(0);
+      else if (input.pressed.has('Digit2')) this.chooseUpgrade(1);
+      else if (input.pressed.has('Digit3')) this.chooseUpgrade(2);
+      return;
+    }
+    if (this.phase === 'over') {
+      if (input.tapped || input.pressed.has('Enter') || input.pressed.has('Space') || input.pressed.has('KeyR')) {
+        this.roomSession.send({ type: 'restart' });
+      }
+      return;
+    }
+    if (this.phase === 'paused') {
+      if (input.pressed.has('Escape') || input.pressed.has('KeyP') || input.pressed.has('Enter')) this.togglePause();
+      return;
+    }
+    if (input.pressed.has('Escape') || input.pressed.has('KeyP')) {
+      this.togglePause();
+      return;
+    }
+    this.updateAtmosphere(dt);
+    this.updateNightVision(dt);
+    if (input.pressed.has('KeyF')) this.toggleFlash();
+    if (input.pressed.has('KeyR')) this.reload();
+    if (input.pressed.has('Digit1')) this.switchWeapon('mg');
+    if (input.pressed.has('Digit2')) this.switchWeapon('shotgun');
+
+    p.angle -= input.look * LOOK + input.turnAxis() * TURN_RATE * dt;
+    p.angle = Math.atan2(Math.sin(p.angle), Math.cos(p.angle));
+    const move = input.move();
+    this.coopIntent.forward = move.forward;
+    this.coopIntent.strafe = move.strafe;
+    p.moving = Math.min(1, Math.hypot(move.forward, move.strafe));
+    const sprinting = input.sprint() && p.stamina > 1 && p.moving > 0.1;
+    p.stamina = clamp(p.stamina + (sprinting ? -SPRINT_DRAIN : STAMINA_REGEN) * dt, 0, MAX_STAMINA);
+    const speed = SPEED * (sprinting ? SPRINT_SPEED : 1);
+    const fx = Math.sin(p.angle);
+    const fz = Math.cos(p.angle);
+    p.x = clamp(p.x + (fx * move.forward - fz * move.strafe) * speed * dt, -ARENA, ARENA);
+    p.z = clamp(p.z + (fz * move.forward + fx * move.strafe) * speed * dt, -ARENA, ARENA);
+    pushOut(this.obstacles, p, 0.4);
+
+    p.cooldown -= dt;
+    this.recoil = Math.max(0, this.recoil - dt * 7);
+    if (this.muzzleLight.intensity > 0) this.muzzleLight.intensity = Math.max(0, this.muzzleLight.intensity - dt * 1400);
+    if (input.firing() && p.cooldown <= 0 && p.reload <= 0) {
+      const weapon = WEAPONS[p.weapon];
+      p.cooldown = weapon.gap;
+      this.recoil = weapon.kick;
+      this.muzzleLight.intensity = 90;
+      if (p.weapon === 'shotgun') sfx.shotgun(); else sfx.mg();
+    }
+    animateViewmodel(this.vm, this.time, p.moving, this.recoil, this.grip);
   }
 
   step(dt) {
@@ -673,6 +759,10 @@ export class GameScene extends Scene {
 
   reload() {
     const p = this.p;
+    if (this.coop?.role === 'guest') {
+      this.coop.reloadRequested = true;
+      return;
+    }
     const def = WEAPONS[p.weapon];
     if (p.reload > 0 || p.ammo === def.mag) return;
     this.reloadFor = def.reload * p.reloadMul;
@@ -760,7 +850,7 @@ export class GameScene extends Scene {
       'You died',
       this.summary(),
       'refresh-cw',
-      () => this.game.start(this.constructor),
+      () => this.game.start(this.constructor, this.roomSession),
       hasTouch() ? 'Tap to try again' : 'Press Enter to try again',
       `Best  ${record.score}  ·  wave ${record.wave}`
     );
@@ -779,6 +869,10 @@ export class GameScene extends Scene {
   }
 
   togglePause() {
+    if (this.coop?.role === 'guest') {
+      this.roomSession.send({ type: 'pause' });
+      return;
+    }
     if (this.phase === 'playing') {
       this.phase = 'paused';
       this.showOverlay(
@@ -847,10 +941,14 @@ export class GameScene extends Scene {
         continue;
       }
 
-      const dx = p.x - z.x;
-      const dz = p.z - z.z;
+      const remote = this.coop?.role === 'host' && this.coop.remotePlayer?.alive
+        ? this.coop.remotePlayer : null;
+      const target = remote && Math.hypot(remote.x - z.x, remote.z - z.z) < Math.hypot(p.x - z.x, p.z - z.z)
+        ? remote : p;
+      const dx = target.x - z.x;
+      const dz = target.z - z.z;
       const distance = Math.hypot(dx, dz);
-      this.notice(z, distance, dx, dz, dt);
+      this.notice(z, distance, dx, dz, dt, target);
       let mx = distance > 0.001 ? dx / distance : 0;
       let mz = distance > 0.001 ? dz / distance : 0;
       // Pace: a zombie that has not noticed you drifts about slowly, and one that
@@ -915,22 +1013,27 @@ export class GameScene extends Scene {
         z.windup -= dt;
         if (z.windup <= 0) {
           z.cooldown = 1.2;
-          if (distance < 1.7 && p.alive) {
+          if (distance < 1.7 && target.alive) {
             sfx.grab();
             sfx.bite();
             haptic('bite');
-            this.hurtPlayer(z.def.damage);
-            // The big one throws the survivor off their feet and back.
+            if (target === p) {
+              this.hurtPlayer(z.def.damage);
+            } else {
+              target.hp = Math.max(0, target.hp - z.def.damage);
+              target.alive = target.hp > 0;
+            }
+            // The big one throws its target off their feet and back.
             if (z.def.boss) {
               const away = Math.max(0.001, distance);
-              p.x = clamp(p.x + (dx / away) * 2.4, -ARENA, ARENA);
-              p.z = clamp(p.z + (dz / away) * 2.4, -ARENA, ARENA);
-              pushOut(this.obstacles, p, 0.4);
-              this.shake = 0.9;
+              target.x = clamp(target.x + (dx / away) * 2.4, -ARENA, ARENA);
+              target.z = clamp(target.z + (dz / away) * 2.4, -ARENA, ARENA);
+              pushOut(this.obstacles, target, 0.4);
+              if (target === p) this.shake = 0.9;
             }
           }
         }
-      } else if (z.alert && distance < 1.9 && z.cooldown <= 0 && p.alive && z.stagger <= 0) {
+      } else if (z.alert && distance < 1.9 && z.cooldown <= 0 && target.alive && z.stagger <= 0) {
         z.windup = WINDUP;
       }
       const action = z.windup > 0 ? 1 - z.windup / WINDUP : 0;
@@ -969,11 +1072,10 @@ export class GameScene extends Scene {
   /// Whether a zombie notices the survivor. It sees them when they are close and
   /// in front of it, and hears them very close. Noticing takes a moment, so a
   /// zombie that spots you is not instant, and it sometimes screams as it does.
-  notice(z, distance, dx, dz, dt) {
+  notice(z, distance, dx, dz, dt, target = this.p) {
     if (z.alert) return;
-    const p = this.p;
-    // Cosine of the angle between the view and the direction to the zombie.
-    const inView = (-dx * Math.sin(p.angle) - dz * Math.cos(p.angle)) / (distance || 1);
+    // Cosine of the angle between the selected survivor's view and the zombie.
+    const inView = (-dx * Math.sin(target.angle) - dz * Math.cos(target.angle)) / (distance || 1);
     const seen = distance < 14 && inView > 0.2;
     const heard = distance < 5;
     if ((seen && Math.random() < dt) || (heard && Math.random() < dt * 2)) {
@@ -1091,7 +1193,7 @@ export class GameScene extends Scene {
 
     this.root.add(rig.root);
     const zombie = {
-      def, rig, x, z, bar, barFill: fill,
+      id: this.nextEntityId++, kind, def, rig, x, z, bar, barFill: fill,
       hp: def.hp,
       speed: def.speed * (0.9 + Math.random() * 0.2),
       radius: def.radius,
@@ -1187,10 +1289,15 @@ export class GameScene extends Scene {
   }
 
   chooseUpgrade(index) {
+    if (this.coop?.role === 'guest') {
+      this.roomSession.send({ type: 'upgrade', index });
+      return;
+    }
     if (this.phase !== 'upgrade') return;
     const item = UPGRADES[index];
     if (!item) return;
     item.apply(this.p);
+    if (this.coop?.remotePlayer) item.apply(this.coop.remotePlayer);
     this.clearOverlay();
     this.phase = 'playing';
     this.intermission = 3;
@@ -1246,7 +1353,9 @@ export class GameScene extends Scene {
     }
     group.position.set(x, 0, z);
     this.root.add(group);
-    this.pickups.push({ kind, mesh: group, x, z, age: 0, ttl });
+    const pickup = { id: this.nextEntityId++, kind, mesh: group, x, z, age: 0, ttl };
+    this.pickups.push(pickup);
+    return pickup;
   }
 
   /// A tin of food somewhere in the town, 10 to 34 metres out and never in a wall.
@@ -1291,22 +1400,37 @@ export class GameScene extends Scene {
     this.pickups = this.pickups.filter((pickup) => {
       pickup.age += dt;
       pickup.mesh.rotation.y += dt * 1.5;
-      const near = Math.hypot(pickup.x - p.x, pickup.z - p.z) < 1.1;
+      const hostDistance = Math.hypot(pickup.x - p.x, pickup.z - p.z);
+      const remote = this.coop?.role === 'host' ? this.coop.remotePlayer : null;
+      const guestDistance = remote ? Math.hypot(pickup.x - remote.x, pickup.z - remote.z) : Infinity;
+      const collectedByGuest = guestDistance < 1.1 && guestDistance < hostDistance;
+      const near = hostDistance < 1.1 || collectedByGuest;
       if (!near && pickup.age <= pickup.ttl) return true;
       if (near) {
         if (pickup.kind === 'health') {
-          p.hp = Math.min(p.maxHp, p.hp + 25);
+          if (collectedByGuest && remote) {
+            remote.hp = Math.min(remote.maxHp, remote.hp + 25);
+            remote.alive = remote.hp > 0;
+          } else {
+            p.hp = Math.min(p.maxHp, p.hp + 25);
+          }
         } else if (pickup.kind === 'food') {
-          p.hunger = Math.min(MAX_HUNGER, p.hunger + FOOD_GAIN);
+          if (collectedByGuest && remote) remote.hunger = Math.min(MAX_HUNGER, remote.hunger + FOOD_GAIN);
+          else p.hunger = Math.min(MAX_HUNGER, p.hunger + FOOD_GAIN);
         } else if (pickup.kind === 'goggles') {
           this.nightVision = NIGHT_VISION;
           sfx.goggles();
           haptic('impact');
         } else {
-          // Ammunition fills both guns.
+          // Ammunition fills both guns for both survivors.
           this.ammoStore.mg = WEAPONS.mg.mag;
           this.ammoStore.shotgun = WEAPONS.shotgun.mag;
           p.ammo = this.ammoStore[p.weapon];
+          if (remote) {
+            remote.ammoStore.mg = WEAPONS.mg.mag;
+            remote.ammoStore.shotgun = WEAPONS.shotgun.mag;
+            remote.ammo = remote.ammoStore[remote.weapon];
+          }
         }
         sfx.pickup();
       }
@@ -1446,6 +1570,11 @@ export class GameScene extends Scene {
     this.foodFill.style.width = `${(p.hunger / MAX_HUNGER) * 100}%`;
     this.foodFill.style.background = p.hunger <= 20 ? '#e0463c' : '#d9a441';
     this.setText(this.scoreText, 'score', `Wave ${this.wave}  ·  ${alive} left  ·  ${this.score}`);
+    if (this.roomHudText) {
+      const partner = this.coop?.remotePlayer;
+      const partnerText = partner ? `Partner HP ${Math.ceil(partner.hp)}` : 'Waiting for teammate';
+      this.setText(this.roomHudText, 'room', `ROOM ${this.roomSession.code} · ${partnerText}`);
+    }
     const gun = WEAPONS[p.weapon];
     this.setText(this.ammoText, 'ammo',
       p.reload > 0 ? `Reloading ${gun.name}...` : `${gun.name}  ${p.ammo} / ${gun.mag}`);
@@ -1579,6 +1708,16 @@ export class GameScene extends Scene {
       g.fill();
     }
 
+    // The other survivor is a bright blue marker on the shared radar.
+    const partner = this.coop?.remotePlayer;
+    if (partner) {
+      const [px, py] = this.radarSpot(partner.x, partner.z);
+      g.fillStyle = '#58d8ff';
+      g.beginPath();
+      g.arc(px, py, 7, 0, Math.PI * 2);
+      g.fill();
+    }
+
     // The survivor, at the middle and pointing up the radar, where the view points.
     g.fillStyle = '#dff2ff';
     g.beginPath();
@@ -1609,6 +1748,7 @@ export class GameScene extends Scene {
   }
 
   dispose() {
+    this.coop?.dispose();
     this.input.dispose();
     this.releaseFullscreen?.();
     stopAmbience();

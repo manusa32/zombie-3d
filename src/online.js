@@ -121,3 +121,123 @@ export function readChallenge() {
   }
 }
 
+
+
+
+const ROOM_SERVER_KEY = 'zombie3d.roomServer';
+const ROOM_CODE = /^[A-HJ-NP-Z2-9]{6}$/;
+
+export function roomServerUrl() {
+  try { return localStorage.getItem(ROOM_SERVER_KEY) ?? ''; } catch { return ''; }
+}
+
+export function saveRoomServerUrl(value) {
+  const cleaned = String(value ?? '').trim().replace(/\/$/, '');
+  try {
+    if (cleaned) localStorage.setItem(ROOM_SERVER_KEY, cleaned);
+    else localStorage.removeItem(ROOM_SERVER_KEY);
+  } catch {}
+  return cleaned;
+}
+
+function roomEndpoint(value) {
+  const url = new URL(String(value ?? '').trim());
+  if (url.protocol !== 'https:') throw new Error('Use the HTTPS URL of the room relay.');
+  return url.toString().replace(/\/$/, '');
+}
+
+function openRoom(url, code, role) {
+  return new Promise((resolve, reject) => {
+    const socketUrl = new URL(`${url}/api/rooms/${code}`);
+    socketUrl.protocol = socketUrl.protocol === 'https:' ? 'wss:' : 'ws:';
+    socketUrl.searchParams.set('role', role);
+    const socket = new WebSocket(socketUrl);
+    const messageListeners = new Set();
+    const statusListeners = new Set();
+    const queued = [];
+    let welcomed = false;
+    let settled = false;
+    const room = {
+      code, role, status: 'connecting',
+      onMessage(callback) {
+        messageListeners.add(callback);
+        while (queued.length) callback(queued.shift());
+        return () => messageListeners.delete(callback);
+      },
+      onStatus(callback) {
+        statusListeners.add(callback);
+        callback(room.status);
+        return () => statusListeners.delete(callback);
+      },
+      send(packet) {
+        if (socket.readyState !== WebSocket.OPEN) return false;
+        socket.send(JSON.stringify(packet));
+        return true;
+      },
+      close() { socket.close(1000, 'Player left'); }
+    };
+    const setStatus = (status) => {
+      room.status = status;
+      for (const callback of statusListeners) callback(status);
+    };
+    const timeout = window.setTimeout(() => {
+      if (!welcomed) {
+        settled = true;
+        socket.close();
+        reject(new Error('The room relay did not respond. Check its URL and try again.'));
+      }
+    }, 12000);
+
+    socket.addEventListener('message', (event) => {
+      let packet;
+      try { packet = JSON.parse(event.data); } catch { return; }
+      if (packet.type === 'welcome' && !welcomed) {
+        welcomed = true;
+        settled = true;
+        window.clearTimeout(timeout);
+        setStatus('connected');
+        resolve(room);
+        return;
+      }
+      if (messageListeners.size) {
+        for (const callback of messageListeners) callback(packet);
+      } else {
+        queued.push(packet);
+      }
+    });
+    socket.addEventListener('close', (event) => {
+      window.clearTimeout(timeout);
+      setStatus('disconnected');
+      if (!settled) {
+        settled = true;
+        reject(new Error(event.code === 1006
+          ? 'Could not connect. Check the relay URL and room code.'
+          : 'Room unavailable. The host may have left or the code may be wrong.'));
+      }
+    });
+    socket.addEventListener('error', () => {
+      setStatus('error');
+      if (!settled) {
+        settled = true;
+        window.clearTimeout(timeout);
+        reject(new Error('Could not reach the room relay.'));
+      }
+    });
+  });
+}
+
+export async function createRoom(server = roomServerUrl()) {
+  const endpoint = roomEndpoint(server);
+  const response = await fetch(`${endpoint}/api/rooms`, { method: 'POST' });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !ROOM_CODE.test(data.code ?? '')) {
+    throw new Error(data.error ?? `Room creation failed (HTTP ${response.status}).`);
+  }
+  return openRoom(endpoint, data.code, 'host');
+}
+
+export async function joinRoom(code, server = roomServerUrl()) {
+  const cleaned = String(code ?? '').trim().toUpperCase();
+  if (!ROOM_CODE.test(cleaned)) throw new Error('Enter the six-character room code.');
+  return openRoom(roomEndpoint(server), cleaned, 'guest');
+}

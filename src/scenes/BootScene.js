@@ -15,7 +15,10 @@ import { addFullscreenButton } from '../fullscreen.js';
 import { Input, hasTouch } from '../input.js';
 import { GameScene } from './GameScene.js';
 import { readBest } from '../records.js';
-import { fetchBoard, onlineReady, playerName, readChallenge, shareRun } from '../online.js';
+import {
+  createRoom as createOnlineRoom, fetchBoard, joinRoom as joinOnlineRoom, onlineReady,
+  playerName, readChallenge, roomServerUrl, saveRoomServerUrl, shareRun
+} from '../online.js';
 
 const TEXT = {
   color: '#eef2ff',
@@ -32,7 +35,7 @@ const centred = (top) => ({
 
 export class BootScene extends Scene {
   create() {
-    registerIcons(['play', 'book-open', 'globe', 'chevron-left', 'share-2', 'refresh-cw']);
+    registerIcons(['play', 'book-open', 'globe', 'chevron-left', 'share-2', 'refresh-cw', 'users', 'copy', 'door-open', 'log-in']);
     this.root.background = new THREE.Color(0x070a12);
     this.input = new Input();
     this.releaseFullscreen = addFullscreenButton({
@@ -164,16 +167,22 @@ export class BootScene extends Scene {
       }),
       this.boardText,
       addButton({
+        icon: 'users',
+        label: 'Room co-op',
+        onPress: () => this.showRooms(),
+        style: centred('55%')
+      }),
+      addButton({
         icon: 'share-2',
         label: 'Share my run',
         onPress: () => this.share(),
-        style: centred('62%')
+        style: centred('68%')
       }),
       addButton({
         icon: 'chevron-left',
         label: 'Back',
         onPress: () => this.showMain(),
-        style: centred('76%')
+        style: centred('84%')
       })
     );
     if (onlineReady()) {
@@ -181,10 +190,156 @@ export class BootScene extends Scene {
         icon: 'refresh-cw',
         label: 'Refresh',
         onPress: () => this.loadBoard(),
-        style: centred('50%')
+        style: { position: 'absolute', right: '20px', top: '48%', width: '48px', height: '48px' }
       }));
     }
     this.loadBoard();
+  }
+
+  showRooms() {
+    this.panel = 'rooms';
+    this.clearMenu();
+    this.roomStatusText = addText('Paste the room relay URL, then host or join.', {
+      ...TEXT, top: '69%', left: '18px', right: '18px', fontSize: '14px', lineHeight: '1.5'
+    });
+    this.roomServerInput = document.createElement('input');
+    Object.assign(this.roomServerInput.style, {
+      position: 'absolute', left: '50%', top: '32%', transform: 'translateX(-50%)',
+      width: 'min(84vw, 380px)', height: '48px', padding: '0 14px', borderRadius: '10px',
+      border: '1px solid rgba(220,230,255,0.45)', background: 'rgba(9,13,22,0.92)',
+      color: '#eef2ff', font: '14px -apple-system, system-ui, sans-serif',
+      userSelect: 'text', WebkitUserSelect: 'text', touchAction: 'manipulation'
+    });
+    this.roomServerInput.type = 'url';
+    this.roomServerInput.placeholder = 'Relay URL (Cloudflare Worker)';
+    this.roomServerInput.value = roomServerUrl();
+    this.roomServerInput.setAttribute('aria-label', 'Room relay URL');
+
+    this.roomCodeInput = document.createElement('input');
+    Object.assign(this.roomCodeInput.style, {
+      position: 'absolute', left: '50%', top: '42%', transform: 'translateX(-50%)',
+      width: 'min(84vw, 380px)', height: '48px', padding: '0 14px', borderRadius: '10px',
+      border: '1px solid rgba(220,230,255,0.45)', background: 'rgba(9,13,22,0.92)',
+      color: '#eef2ff', font: '700 20px -apple-system, system-ui, sans-serif',
+      textAlign: 'center', letterSpacing: '5px', textTransform: 'uppercase',
+      userSelect: 'text', WebkitUserSelect: 'text', touchAction: 'manipulation'
+    });
+    this.roomCodeInput.type = 'text';
+    this.roomCodeInput.maxLength = 6;
+    this.roomCodeInput.autocomplete = 'off';
+    this.roomCodeInput.spellcheck = false;
+    this.roomCodeInput.placeholder = 'ROOM CODE';
+    this.roomCodeInput.setAttribute('aria-label', 'Six-character room code');
+    this.roomCodeInput.addEventListener('input', () => {
+      this.roomCodeInput.value = this.roomCodeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+    });
+    this.roomCodeInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') this.joinRoomFromMenu();
+    });
+
+    this.menu.push(
+      addText('Room co-op', { ...TEXT, top: '10%', fontSize: '34px', fontWeight: '800' }),
+      addText('Both players use the same relay URL; share the six-character room code.', {
+        ...TEXT, top: '19%', left: '16px', right: '16px', fontSize: '14px', opacity: '0.82'
+      }),
+      this.roomServerInput,
+      this.roomCodeInput,
+      this.roomStatusText,
+      addButton({
+        icon: 'door-open', label: 'Create room', onPress: () => this.createRoomFromMenu(),
+        style: centred('53%')
+      }),
+      addButton({
+        icon: 'log-in', label: 'Join room', onPress: () => this.joinRoomFromMenu(),
+        style: centred('63%')
+      }),
+      addButton({
+        icon: 'copy', label: 'Share room code', onPress: () => this.copyRoomCode(),
+        style: { ...centred('76%'), width: '48px', height: '48px', marginLeft: '-24px', marginTop: '-24px', display: 'none' }
+      }),
+      addButton({
+        icon: 'play', label: 'Start co-op', onPress: () => this.startRoom(),
+        style: { ...centred('84%'), width: '48px', height: '48px', marginLeft: '-24px', marginTop: '-24px', display: 'none' }
+      }),
+      addButton({
+        icon: 'chevron-left', label: 'Back', onPress: () => this.leaveRoomMenu(),
+        style: { ...centred('92%'), width: '48px', height: '48px', marginLeft: '-24px', marginTop: '-24px' }
+      })
+    );
+    this.roomCopyButton = this.menu[this.menu.length - 3];
+    this.roomStartButton = this.menu[this.menu.length - 2];
+  }
+
+  async createRoomFromMenu() {
+    if (this.roomSession) return;
+    const server = saveRoomServerUrl(this.roomServerInput.value);
+    if (!server) {
+      this.roomStatusText.textContent = 'Deploy the room relay first, then paste its HTTPS URL here.';
+      return;
+    }
+    this.roomStatusText.textContent = 'Creating a room...';
+    try {
+      this.roomSession = await createOnlineRoom(server);
+      if (this.panel !== 'rooms') {
+        this.roomSession.close();
+        this.roomSession = null;
+        return;
+      }
+      this.roomCodeInput.value = this.roomSession.code;
+      this.roomStatusText.textContent = `Room ${this.roomSession.code} is ready. Share the code, then start.`;
+      this.roomCopyButton.style.display = 'block';
+      this.roomStartButton.style.display = 'block';
+      this.roomMessageUnsub = this.roomSession.onMessage((packet) => {
+        if (this.panel !== 'rooms') return;
+        if (packet.type === 'peer-joined' && packet.role === 'guest') {
+          this.roomStatusText.textContent = `Room ${this.roomSession.code}: teammate joined. Start when ready.`;
+        }
+      });
+    } catch (error) {
+      this.roomStatusText.textContent = error.message;
+    }
+  }
+
+  async joinRoomFromMenu() {
+    if (this.roomSession) return;
+    const server = saveRoomServerUrl(this.roomServerInput.value);
+    if (!server) {
+      this.roomStatusText.textContent = 'Paste the room relay HTTPS URL first.';
+      return;
+    }
+    this.roomStatusText.textContent = 'Joining room...';
+    try {
+      this.roomSession = await joinOnlineRoom(this.roomCodeInput.value, server);
+      this.startRoom();
+    } catch (error) {
+      this.roomStatusText.textContent = error.message;
+    }
+  }
+
+  async copyRoomCode() {
+    if (!this.roomSession) return;
+    const text = `Join my Zombie 3D room: ${this.roomSession.code}`;
+    try {
+      if (navigator.share) await navigator.share({ title: 'Zombie 3D room', text });
+      else await navigator.clipboard.writeText(text);
+      this.roomStatusText.textContent = `Room code ${this.roomSession.code} shared.`;
+    } catch {
+      this.roomStatusText.textContent = `Room code: ${this.roomSession.code}`;
+    }
+  }
+
+  startRoom() {
+    if (!this.roomSession) return;
+    this.roomMessageUnsub?.();
+    unlockAudio();
+    this.game.start(GameScene, this.roomSession);
+  }
+
+  leaveRoomMenu() {
+    this.roomMessageUnsub?.();
+    this.roomSession?.close();
+    this.roomSession = null;
+    this.showOnline();
   }
 
   /// Fills the leaderboard, or says plainly that none is connected. A run can

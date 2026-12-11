@@ -101,6 +101,9 @@ export class Input {
     }
 
     this.onKeyDown = (event) => {
+      // Text and buttons need their normal keyboard behaviour for room setup and
+      // accessible HUD actions; gameplay still reads keys when the stage has focus.
+      if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, button, a, [contenteditable="true"]')) return;
       if (GAME_KEYS.has(event.code)) event.preventDefault();
       this.keys.add(event.code);
       if (!event.repeat) this.pressed.add(event.code);
